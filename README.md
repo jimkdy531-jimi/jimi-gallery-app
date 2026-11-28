@@ -69,6 +69,13 @@ GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PA
 > 이 개발 환경처럼 Maven 다운로드가 막힌 곳에서 로컬 빌드할 때는 SDK 의 aapt2 를 지정합니다:
 > `gradle :app:assembleRelease --offline -Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/34.0.0/aapt2`
 
+## 릴리스 APK (`release/`)
+
+- `release/Jimi-Gallery-v<버전>.apk` 는 **릴리스 키로 서명한 배포본**입니다(같은 키로 서명해 덮어쓰기 업데이트 유지).
+  CI 가 시크릿 릴리스 키로 서명하지 못하는 환경에서도 Release 에 올바른 서명 APK 가 올라가도록 두는 파일입니다
+  (`ci/publish.sh` 가 이 파일을 우선 업로드).
+- 릴리스 키(`keystore/`)·비밀번호는 저장소에 넣지 않습니다(`.gitignore`).
+
 ## 구조
 
 ```
