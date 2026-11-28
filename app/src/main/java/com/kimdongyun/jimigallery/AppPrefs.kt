@@ -2,6 +2,9 @@ package com.kimdongyun.jimigallery
 
 import android.content.Context
 import com.kimdongyun.jimigallery.core.CategoryClassifier
+import com.kimdongyun.jimigallery.core.TrashEntry
+import com.kimdongyun.jimigallery.core.TrashLog
+import com.kimdongyun.jimigallery.core.ViewMode
 
 class AppPrefs(context: Context) {
     private val sp = context.applicationContext.getSharedPreferences("jimi_gallery", Context.MODE_PRIVATE)
@@ -34,24 +37,66 @@ class AppPrefs(context: Context) {
         }
         set(v) = sp.edit().putString(KEY_CATEGORIES, v.joinToString(",")).apply()
 
-    fun isImportant(id: Long): Boolean = importantIds().contains(id.toString())
-
-    fun importantIds(): Set<String> {
+    // ------------------------------------------------------------ 즐겨찾기(★)
+    // v1.0.x 의 '중요 ★' 와 같은 저장소를 쓴다. 기존 표시가 그대로 즐겨찾기로 이어진다.
+    fun favoriteIds(): Set<String> {
         val raw = sp.getString(KEY_IMPORTANT, "") ?: ""
         return raw.split(",").filter { it.isNotBlank() }.toMutableSet()
     }
 
-    fun toggleImportant(id: Long) {
-        val set = importantIds().toMutableSet()
-        if (!set.add(id.toString())) set.remove(id.toString())
-        sp.edit().putString(KEY_IMPORTANT, set.joinToString(",")).apply()
-    }
+    fun isFavorite(id: Long): Boolean = favoriteIds().contains(id.toString())
 
-    fun setImportant(id: Long, on: Boolean) {
-        val set = importantIds().toMutableSet()
+    /** 예전 이름 호환 — '중요'는 즐겨찾기와 같은 뜻이다. */
+    fun isImportant(id: Long): Boolean = isFavorite(id)
+
+    fun importantIds(): Set<String> = favoriteIds()
+
+    fun setFavorite(id: Long, on: Boolean) {
+        val set = favoriteIds().toMutableSet()
         if (on) set.add(id.toString()) else set.remove(id.toString())
         sp.edit().putString(KEY_IMPORTANT, set.joinToString(",")).apply()
     }
+
+    fun toggleFavorite(id: Long) = setFavorite(id, !isFavorite(id))
+
+    fun toggleImportant(id: Long) = toggleFavorite(id)
+
+    fun setImportant(id: Long, on: Boolean) = setFavorite(id, on)
+
+    // ------------------------------------------------------------ 그리드·보기 설정
+    /** 그리드 열 수(3·4·5). 핀치 줌과 칩으로 바꾼다. */
+    var gridColumns: Int
+        get() = sp.getInt(KEY_COLUMNS, 3).coerceIn(3, 5)
+        set(v) = sp.edit().putInt(KEY_COLUMNS, v.coerceIn(3, 5)).apply()
+
+    var viewMode: ViewMode
+        get() = when (sp.getString(KEY_VIEW_MODE, "day")) {
+            "month" -> ViewMode.MONTH
+            "year" -> ViewMode.YEAR
+            else -> ViewMode.DAY
+        }
+        set(v) = sp.edit().putString(KEY_VIEW_MODE, v.name.lowercase()).apply()
+
+    // ------------------------------------------------------------ 앱 안 휴지통
+    fun trashEntries(): List<TrashEntry> = TrashLog.parse(sp.getString(KEY_TRASH, null))
+
+    fun saveTrash(list: List<TrashEntry>) {
+        sp.edit().putString(KEY_TRASH, TrashLog.serialize(list)).apply()
+    }
+
+    fun addToTrash(entries: List<TrashEntry>): List<TrashEntry> {
+        val merged = TrashLog.add(trashEntries(), entries)
+        saveTrash(merged)
+        return merged
+    }
+
+    fun restoreFromTrash(ids: Collection<Long>): List<TrashEntry> {
+        val left = TrashLog.remove(trashEntries(), ids)
+        saveTrash(left)
+        return left
+    }
+
+    fun trashIds(): Set<Long> = trashEntries().mapTo(HashSet()) { it.id }
 
     companion object {
         const val DEFAULT_SERVER = "https://3-36-0-31.sslip.io/gallery"
@@ -62,5 +107,8 @@ class AppPrefs(context: Context) {
         private const val KEY_PLAN = "last_plan_json"
         private const val KEY_CATEGORIES = "categories"
         private const val KEY_IMPORTANT = "important_ids"
+        private const val KEY_COLUMNS = "grid_columns"
+        private const val KEY_VIEW_MODE = "view_mode"
+        private const val KEY_TRASH = "trash_json"
     }
 }

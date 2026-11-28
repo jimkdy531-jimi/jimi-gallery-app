@@ -28,8 +28,8 @@ android {
         applicationId = "com.kimdongyun.jimigallery"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = 8
+        versionName = "2.0.0"
     }
 
     signingConfigs {
@@ -65,6 +65,9 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
+            // Robolectric 테스트는 클래스마다 화면·스레드를 새로 만든다. 스레드/프로세스 수가
+            // 제한된 환경(작업 샌드박스)에서도 안정적으로 돌도록 클래스마다 JVM 을 새로 띄운다.
+            it.forkEvery = 1
             // user.home 이 비정상인 환경에서도 Robolectric 캐시를 만들 수 있게 한다.
             it.systemProperty("user.home", it.project.layout.buildDirectory.asFile.get().absolutePath)
             val jarDir = System.getenv("ROBOLECTRIC_JAR_DIR")

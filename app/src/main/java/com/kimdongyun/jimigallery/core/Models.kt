@@ -1,5 +1,8 @@
 package com.kimdongyun.jimigallery.core
 
+/** 사진·동영상 구분. */
+enum class MediaKind { IMAGE, VIDEO }
+
 /** 사진 한 장의 메타데이터. Android 클래스에 기대지 않아 단위 테스트가 가능하다. */
 data class PhotoInfo(
     val id: Long,
@@ -12,16 +15,22 @@ data class PhotoInfo(
     val width: Int,
     val height: Int,
     val bucket: String,
-    val relPath: String
+    val relPath: String,
+    /** v2.0.0: 사진(IMAGE)과 동영상(VIDEO)을 같은 그리드에서 다룬다. */
+    val kind: MediaKind = MediaKind.IMAGE,
+    /** 동영상 길이(ms). 사진은 0. */
+    val durationMs: Long = 0
 ) {
     /** 촬영일이 없으면 수정일을 쓴다. */
     val time: Long get() = if (takenAt > 0) takenAt else modifiedAt
 
+    val isVideo: Boolean get() = kind == MediaKind.VIDEO
+
     val isScreenshot: Boolean
-        get() = name.startsWith("Screenshot", true) ||
+        get() = !isVideo && (name.startsWith("Screenshot", true) ||
             name.contains("스크린샷") ||
             bucket.contains("Screenshot", true) ||
-            bucket.contains("스크린샷")
+            bucket.contains("스크린샷"))
 
     val pixels: Long get() = width.toLong() * height.toLong()
 }

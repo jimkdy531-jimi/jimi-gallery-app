@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import com.kimdongyun.jimigallery.core.MediaKind
 import com.kimdongyun.jimigallery.core.PhotoInfo
 
 /** 사진 접근 권한 상태. Android 14+ 의 '일부 사진만 허용'을 '전체 허용'과 구분한다. */
@@ -16,7 +17,7 @@ enum class PhotoAccess {
     NONE              // 권한 없음
 }
 
-/** MediaStore 에서 사진 목록을 읽는다. 원본은 절대 서버로 보내지 않는다. */
+/** MediaStore 에서 사진·동영상 목록을 읽는다. 원본은 절대 서버로 보내지 않는다. */
 class PhotoRepository(private val ctx: Context) {
 
     /**
@@ -39,6 +40,12 @@ class PhotoRepository(private val ctx: Context) {
         return if (granted(legacy)) PhotoAccess.ALL else PhotoAccess.NONE
     }
 
+    /** v2.0.0: 동영상까지 읽을 수 있는가(Android 13+ 는 별도 권한). */
+    fun hasVideoAccess(): Boolean {
+        if (Build.VERSION.SDK_INT >= 33) return granted(Manifest.permission.READ_MEDIA_VIDEO)
+        return accessState() == PhotoAccess.ALL
+    }
+
     private fun granted(permission: String): Boolean =
         ctx.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
@@ -49,9 +56,32 @@ class PhotoRepository(private val ctx: Context) {
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         }
 
+    fun videoCollectionUri(): Uri =
+        if (Build.VERSION.SDK_INT >= 29) {
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+
     fun uriFor(id: Long): Uri = ContentUris.withAppendedId(collectionUri(), id)
 
-    fun loadAll(): List<PhotoInfo> = query(null, null).sortedByDescending { it.time }
+    fun videoUriFor(id: Long): Uri = ContentUris.withAppendedId(videoCollectionUri(), id)
+
+    /** 사진만(지미에게 보내는 대상). */
+    fun loadAll(): List<PhotoInfo> = queryImages(null, null).sortedByDescending { it.time }
+
+    /** 사진 + 동영상 — 갤러리 화면에 보여 주는 전체 목록. */
+    fun loadMedia(): List<PhotoInfo> {
+        val images = queryImages(null, null)
+        val videos = try {
+            queryVideos()
+        } catch (e: SecurityException) {
+            emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return (images + videos).sortedByDescending { it.time }
+    }
 
     /** 작업으로 넘긴 사진 ID 만 읽는다(백그라운드 업로드용). 넘긴 순서를 지킨다. */
     fun loadByIds(ids: List<Long>): List<PhotoInfo> {
@@ -61,12 +91,19 @@ class PhotoRepository(private val ctx: Context) {
         for (chunk in ids.chunked(400)) {
             val args = chunk.map { it.toString() }.toTypedArray()
             val selection = col + " IN (" + args.joinToString(",") { "?" } + ")"
-            for (p in query(selection, args)) found[p.id] = p
+            for (p in queryImages(selection, args)) found[p.id] = p
         }
         return ids.mapNotNull { found[it] }
     }
 
-    private fun query(selection: String?, selectionArgs: Array<String>?): List<PhotoInfo> {
+    /** v2.0.0: 휴지통·검색처럼 사진과 동영상을 섞어 ID 로 다시 읽을 때. */
+    fun loadMediaByIds(ids: List<Long>): List<PhotoInfo> {
+        if (ids.isEmpty()) return emptyList()
+        val wanted = ids.toSet()
+        return loadMedia().filter { it.id in wanted }
+    }
+
+    private fun queryImages(selection: String?, selectionArgs: Array<String>?): List<PhotoInfo> {
         val cols = mutableListOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
@@ -121,7 +158,8 @@ class PhotoRepository(private val ctx: Context) {
                             width = c.getInt(iW),
                             height = c.getInt(iH),
                             bucket = c.getString(iBucket) ?: "기타",
-                            relPath = path
+                            relPath = path,
+                            kind = MediaKind.IMAGE
                         )
                     )
                 }
@@ -130,6 +168,70 @@ class PhotoRepository(private val ctx: Context) {
             return emptyList()
         } catch (e: Exception) {
             return emptyList()
+        }
+        return out
+    }
+
+    private fun queryVideos(): List<PhotoInfo> {
+        val cols = mutableListOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.MIME_TYPE,
+            MediaStore.Video.Media.DATE_TAKEN,
+            MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.Video.Media.WIDTH,
+            MediaStore.Video.Media.HEIGHT,
+            MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Video.Media.DURATION
+        )
+        if (Build.VERSION.SDK_INT >= 29) {
+            cols.add(MediaStore.Video.Media.RELATIVE_PATH)
+        } else {
+            @Suppress("DEPRECATION")
+            cols.add(MediaStore.Video.Media.DATA)
+        }
+        val out = ArrayList<PhotoInfo>(256)
+        ctx.contentResolver.query(
+            videoCollectionUri(), cols.toTypedArray(), null, null,
+            MediaStore.Video.Media.DATE_TAKEN + " DESC"
+        )?.use { c ->
+            val iId = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+            val iName = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+            val iMime = c.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
+            val iTaken = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_TAKEN)
+            val iMod = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_MODIFIED)
+            val iSize = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+            val iW = c.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
+            val iH = c.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+            val iBucket = c.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+            val iDur = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+            val iPath = if (Build.VERSION.SDK_INT >= 29)
+                c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH) else 8
+            while (c.moveToNext()) {
+                val id = c.getLong(iId)
+                val path = when {
+                    Build.VERSION.SDK_INT >= 29 -> c.getString(iPath) ?: ""
+                    else -> c.getString(iPath)?.substringBeforeLast('/')?.plus("/") ?: ""
+                }
+                out.add(
+                    PhotoInfo(
+                        id = id,
+                        uriString = videoUriFor(id).toString(),
+                        name = c.getString(iName) ?: "동영상 $id",
+                        mime = c.getString(iMime) ?: "video/mp4",
+                        takenAt = c.getLong(iTaken),
+                        modifiedAt = c.getLong(iMod) * 1000L,
+                        size = c.getLong(iSize),
+                        width = c.getInt(iW),
+                        height = c.getInt(iH),
+                        bucket = c.getString(iBucket) ?: "동영상",
+                        relPath = path,
+                        kind = MediaKind.VIDEO,
+                        durationMs = c.getLong(iDur)
+                    )
+                )
+            }
         }
         return out
     }

@@ -1,21 +1,21 @@
 <resources>
-    <!-- v1.0.5: 삼성 갤러리(One UI) 스타일 다크 팔레트 -->
+    <!-- v2.0.0 삼성 갤러리(One UI) 다크 팔레트 -->
     <color name="bg">#000000</color>
     <color name="navy">#000000</color>
-    <color name="navy_light">#141416</color>
+    <color name="navy_light">#121214</color>
     <color name="accent">#4C8DFF</color>
     <color name="accent_dark">#1D4ED8</color>
     <color name="accent_soft">#16243D</color>
-    <color name="surface">#141416</color>
+    <color name="surface">#121214</color>
     <color name="surface_dim">#000000</color>
-    <color name="card">#141416</color>
+    <color name="card">#121214</color>
     <color name="card_alt">#1C1C1F</color>
     <color name="chip">#1F1F23</color>
     <color name="text_primary">#FFFFFF</color>
-    <color name="text_secondary">#A9A9B0</color>
+    <color name="text_secondary">#B0B0B8</color>
     <color name="text_on_dark">#FFFFFF</color>
     <color name="danger">#FF6B6B</color>
     <color name="ok_green">#4ADE80</color>
     <color name="warn_amber">#FBBF24</color>
-    <color name="divider">#26262B</color>
+    <color name="divider">#242428</color>
 </resources>

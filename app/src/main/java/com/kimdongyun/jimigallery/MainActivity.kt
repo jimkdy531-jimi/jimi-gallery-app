@@ -2,6 +2,7 @@ package com.kimdongyun.jimigallery
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -14,18 +15,20 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.inputmethod.InputMethodManager
+import android.widget.AbsListView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -34,13 +37,28 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import com.kimdongyun.jimigallery.core.CategoryClassifier
 import com.kimdongyun.jimigallery.core.DupFinder
+import com.kimdongyun.jimigallery.core.MediaGroup
+import com.kimdongyun.jimigallery.core.MediaGrouping
 import com.kimdongyun.jimigallery.core.PhotoInfo
 import com.kimdongyun.jimigallery.core.Plan
 import com.kimdongyun.jimigallery.core.PlanParser
+import com.kimdongyun.jimigallery.core.SearchQuery
 import com.kimdongyun.jimigallery.core.TextUtil
+import com.kimdongyun.jimigallery.core.TrashEntry
+import com.kimdongyun.jimigallery.core.TrashLog
 import com.kimdongyun.jimigallery.core.UploadProgress
 import com.kimdongyun.jimigallery.core.UploadStatus
+import com.kimdongyun.jimigallery.core.ViewMode
 
+/**
+ * 지미 갤러리 v2.0.0 — 사진이 주인공인 다크 갤러리.
+ *
+ * - 사진 탭: 날짜 묶음 그리드, 핀치로 3·4·5열, 일·월·연도 보기, 검색.
+ * - 앨범 탭: 스마트 앨범(전체·동영상·즐겨찾기·스크린샷·휴지통) + 폰 폴더 카드.
+ * - 정리 탭: 중복·스크린샷·큰 사진·SD 카드.
+ * - 지미 탭: 한 번에 한 단계(업로드 → 정리안 → SD 적용 → 원본 정리).
+ * 보기([PhotoActivity])는 좌우 스와이프·핀치 줌·동영상 재생·정보 시트를 갖는다.
+ */
 class MainActivity : ComponentActivity() {
 
     companion object {
@@ -57,7 +75,13 @@ class MainActivity : ComponentActivity() {
         private const val MAX_DELETE_BATCH = 800
         private const val JIMI_POLL_MS = 5000L
         private const val DOUBLE_BACK_MS = 2000L
-        private val FILTERS = listOf("전체", "중요 ★", "스크린샷", "큰 사진(10MB↑)")
+
+        /** 사진 탭의 유형 칩. */
+        private val TYPE_FILTERS = listOf("전체", "사진", "동영상", "즐겨찾기", "스크린샷")
+
+        private const val DELETE_MODE_PHOTO = 0
+        private const val DELETE_MODE_PENDING = 1
+        private const val DELETE_MODE_TRASH = 2
     }
 
     private lateinit var prefs: AppPrefs
@@ -67,38 +91,49 @@ class MainActivity : ComponentActivity() {
     private lateinit var content: FrameLayout
     private lateinit var progress: ProgressBar
     private lateinit var statusText: TextView
+    private lateinit var headerTitle: TextView
+    private lateinit var headerSubtitle: TextView
     private lateinit var selectionBar: LinearLayout
     private lateinit var selCountText: TextView
     private lateinit var selAllButton: Button
+    private lateinit var selActionRows: List<View>
     private lateinit var tabViews: List<TextView>
     private lateinit var navItems: List<LinearLayout>
     private lateinit var navIcons: List<ImageView>
     private lateinit var searchRow: LinearLayout
     private lateinit var searchInput: EditText
 
+    /** 사진(이미지)만 — 지미 업로드·정리 대상. 테스트도 이 목록에 사진을 넣는다. */
     private var photos: List<PhotoInfo> = emptyList()
+
+    /** 동영상 목록(Android 13+ 는 READ_MEDIA_VIDEO 권한이 있어야 읽힌다). */
+    private var videos: List<PhotoInfo> = emptyList()
+
     private var filtered: List<PhotoInfo> = emptyList()
 
-    /** 지금 화면에 깔린 사진 목록(사진 탭·앨범 상세·정리 결과). 선택과 크게 보기의 기준. */
+    /** 지금 화면에 깔린 사진 목록(사진 탭·앨범 상세·정리 결과·휴지통). */
     private var screenPhotos: List<PhotoInfo> = emptyList()
     private var currentTab = TAB_PHOTOS
-    private var groupByDate = true
-    private var filterIndex = 0
+    private var typeFilter = 0
+    private var viewMode: ViewMode = ViewMode.DAY
+    private var columns = 3
     private var adapter: GalleryListAdapter? = null
 
-    /** v1.0.6: 지금 그리드의 드래그 다중 선택 도우미. */
     private var gridDrag: GridDragSelector? = null
     private var busy = false
 
     /** 앨범 탭에서 연 앨범(상세 보기). null 이면 앨범 목록. */
     private var albumDetail: Album? = null
 
-    /** 정리 탭에서 연 결과 화면(중복·스크린샷·큰 사진). null 이면 정리 홈. */
+    /** 정리 탭에서 연 결과 화면. null 이면 정리 홈. */
     private var cleanScreen: CleanScreen? = null
-    private var searchQuery = ""
-    private var photoCountText: TextView? = null
+    /** 앨범 탭에서 연 휴지통 화면인가. */
+    private var trashScreen = false
 
-    /** 홈에서 뒤로가기를 두 번 눌렀는지 판정하는 시계(테스트에서 바꿔 끼울 수 있게 분리). */
+    private var searchQuery = ""
+    private var countChip: TextView? = null
+    private var headerCollapsed = false
+
     internal var backClock: () -> Long = { System.currentTimeMillis() }
     private var lastBackAt = 0L
 
@@ -107,10 +142,10 @@ class MainActivity : ComponentActivity() {
 
     // 삭제 확인창은 한 번에 800장까지만 받는다 — 많은 양은 나눠 차례로 띄운다.
     private var deleteQueue: List<PhotoInfo> = emptyList()
-    private var deleteQueueFromPending = false
+    private var deleteQueueFromTrash = false
     private var deleteQueueDeleted = 0
+    private var deleteMode = DELETE_MODE_PHOTO
 
-    /** 지금 화면에 그려진 상태. 상태가 바뀌면 버튼까지 다시 그린다. */
     private var lastJimiStatus: UploadStatus = UploadStatus.IDLE
 
     // 지미 진행 상황(지미 탭)
@@ -145,10 +180,14 @@ class MainActivity : ComponentActivity() {
         repo = PhotoRepository(this)
         thumbs = ThumbCache(this)
         jobStore = JimiJobStore(this)
+        viewMode = prefs.viewMode
+        columns = prefs.gridColumns
 
         content = findViewById(R.id.content)
         progress = findViewById(R.id.progress)
         statusText = findViewById(R.id.statusText)
+        headerTitle = findViewById(R.id.appTitle)
+        headerSubtitle = findViewById(R.id.headerSubtitle)
         selectionBar = findViewById(R.id.selectionBar)
         selCountText = findViewById(R.id.selCount)
         selAllButton = findViewById(R.id.selAll)
@@ -188,16 +227,32 @@ class MainActivity : ComponentActivity() {
             }
         })
 
-        // 안드로이드 표준 뒤로가기(OnBackPressedDispatcher) — 단계별로 되돌리고, 홈에서는 두 번 눌러야 종료된다.
+        // 안드로이드 표준 뒤로가기 — 단계별로 되돌리고, 홈에서는 두 번 눌러야 종료된다.
         onBackPressedDispatcher.addCallback(this, backCallback)
 
-        findViewById<ImageView>(R.id.btnSettings).setOnClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java))
+        findViewById<ImageView>(R.id.btnSettings).setOnClickListener { openSettings() }
+        selActionRows = listOf(
+            findViewById(R.id.selFav),
+            findViewById(R.id.selShare),
+            findViewById(R.id.selJimi),
+            findViewById(R.id.selSd),
+            findViewById(R.id.selDrive),
+            findViewById(R.id.selDelete)
+        )
+        findViewById<Button>(R.id.selFav).setOnClickListener {
+            val sel = selectedPhotos()
+            hideSelectionBar()
+            toggleFavorite(sel)
+        }
+        findViewById<Button>(R.id.selShare).setOnClickListener {
+            val sel = selectedPhotos()
+            hideSelectionBar()
+            sharePhotos(sel, "사진 공유")
         }
         findViewById<Button>(R.id.selJimi).setOnClickListener {
             val sel = selectedPhotos()
             hideSelectionBar()
-            jimiUpload(sel)
+            jimiUpload(sel.filter { !it.isVideo })
         }
         findViewById<Button>(R.id.selSd).setOnClickListener {
             val sel = selectedPhotos()
@@ -212,7 +267,7 @@ class MainActivity : ComponentActivity() {
         findViewById<Button>(R.id.selDelete).setOnClickListener {
             val sel = selectedPhotos()
             hideSelectionBar()
-            confirmDelete(sel)
+            confirmMoveToTrash(sel)
         }
         findViewById<Button>(R.id.selClear).setOnClickListener {
             hideSelectionBar()
@@ -237,6 +292,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewMode = prefs.viewMode
+        columns = prefs.gridColumns
         // 백그라운드 작업이 시스템에 의해 중단됐으면 그 사실을 상태에 남긴다(이어서 하기 가능).
         val job = jobStore.load()
         if (job.status == UploadStatus.UPLOADING && !JimiUploadService.running) {
@@ -277,13 +334,14 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         pollHandler.removeCallbacks(pollRunnable)
         gridDrag?.cancel()
-        thumbs.clear()
+        thumbs.shutdown()
     }
 
     private fun requiredPermissions(): Array<String> {
         val list = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33) {
             list.add(Manifest.permission.READ_MEDIA_IMAGES)
+            list.add(Manifest.permission.READ_MEDIA_VIDEO)
             list.add(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             list.add(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -302,17 +360,33 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------------------------------------------------------------- data
+    /** 사진 + 동영상(휴지통에 넣은 것은 빼지 않은 원본 목록). */
+    private fun allMedia(): List<PhotoInfo> = (photos + videos).sortedByDescending { it.time }
+
+    private fun visibleMedia(): List<PhotoInfo> {
+        val trashed = prefs.trashIds()
+        return allMedia().filter { it.id !in trashed }
+    }
+
     private fun refreshPhotos(extra: String? = null) {
         status("사진 목록을 읽는 중…")
         Thread {
-            val list = repo.loadAll()
+            val images = repo.loadAll()
+            val vids = if (repo.hasVideoAccess()) {
+                runCatching { repo.loadMedia().filter { it.isVideo } }.getOrDefault(emptyList())
+            } else emptyList()
             val access = repo.accessState()
             runOnUiThread {
-                photos = list
-                applyFilter()
+                photos = images
+                videos = vids
                 rebuildScreen()
-                val base = if (list.isEmpty()) "사진이 없습니다. 사진 권한을 확인해 주세요."
-                else "사진 ${list.size}장 · ${TextUtil.formatBytes(list.sumOf { it.size })}"
+                val base = if (images.isEmpty() && vids.isEmpty()) "사진이 없습니다. 사진 권한을 확인해 주세요."
+                else buildString {
+                    append("사진 ${images.size}장")
+                    if (vids.isNotEmpty()) append(" · 동영상 ${vids.size}개")
+                    append(" · ")
+                    append(TextUtil.formatBytes((images + vids).sumOf { it.size }))
+                }
                 val notice = if (access == PhotoAccess.PARTIAL_SELECTED)
                     UploadProgress.partialAccessNote()
                 else null
@@ -322,15 +396,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyFilter() {
-        var list = photos
-        if (searchQuery.isNotBlank()) {
-            val q = searchQuery
-            list = list.filter { it.name.contains(q, true) || it.bucket.contains(q, true) }
-        }
-        list = when (filterIndex) {
-            1 -> list.filter { prefs.isImportant(it.id) }
-            2 -> list.filter { it.isScreenshot }
-            3 -> DupFinder.findLarge(list)
+        var list = visibleMedia()
+        val q = SearchQuery(searchQuery)
+        if (!q.isEmpty) list = list.filter { q.matches(it, prefs.isFavorite(it.id)) }
+        list = when (typeFilter) {
+            1 -> list.filter { !it.isVideo }
+            2 -> list.filter { it.isVideo }
+            3 -> list.filter { prefs.isFavorite(it.id) }
+            4 -> list.filter { it.isScreenshot }
             else -> list
         }
         filtered = list
@@ -340,7 +413,11 @@ class MainActivity : ComponentActivity() {
         applyFilter()
         when (currentTab) {
             TAB_PHOTOS -> showPhotosScreen()
-            TAB_FOLDERS -> if (albumDetail == null) showAlbumsScreen() else showAlbumDetail(albumDetail!!)
+            TAB_FOLDERS -> when {
+                trashScreen -> showTrashScreen()
+                albumDetail == null -> showAlbumsScreen()
+                else -> showAlbumDetail(albumDetail!!)
+            }
             TAB_CLEAN -> {
                 val res = cleanScreen
                 if (res == null) showCleanupScreen() else showCleanScreen(res)
@@ -354,6 +431,8 @@ class MainActivity : ComponentActivity() {
         currentTab = index
         albumDetail = null
         cleanScreen = null
+        trashScreen = false
+        setSelectionActionsForTrash(false)
         hideSelectionBar()
         if (index != TAB_PHOTOS && searchRow.visibility == View.VISIBLE) closeSearch(rebuild = false)
         rebuildScreen()
@@ -365,7 +444,7 @@ class MainActivity : ComponentActivity() {
         tabViews.forEachIndexed { i, v ->
             val on = i == currentTab
             v.setTextColor(if (on) Palette.ACCENT else Palette.SUB_2)
-            v.typeface = Typeface.create(Typeface.DEFAULT, if (on) Typeface.BOLD else Typeface.NORMAL)
+            v.setTypeface(Typeface.DEFAULT, if (on) Typeface.BOLD else Typeface.NORMAL)
         }
         navItems.forEachIndexed { i, v -> v.isSelected = i == currentTab }
         navIcons.forEachIndexed { i, v ->
@@ -373,105 +452,213 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---------------------------------------------------------------- 헤더
+    private fun setHeader(title: String, subtitle: String, collapsed: Boolean = false) {
+        headerTitle.text = title
+        headerSubtitle.text = subtitle
+        headerCollapsed = collapsed
+        headerTitle.scaleX = if (collapsed) 0.74f else 1f
+        headerTitle.scaleY = if (collapsed) 0.74f else 1f
+        headerTitle.pivotX = 0f
+        headerSubtitle.alpha = if (collapsed) 0f else 1f
+        headerSubtitle.visibility = if (collapsed) View.INVISIBLE else View.VISIBLE
+    }
+
+    /** 스크롤에 반응해 큰 제목을 줄이고 부제를 감춘다. */
+    private fun collapseHeader(collapsed: Boolean) {
+        if (headerCollapsed == collapsed) return
+        headerCollapsed = collapsed
+        headerTitle.pivotX = 0f
+        headerTitle.animate()
+            .scaleX(if (collapsed) 0.74f else 1f)
+            .scaleY(if (collapsed) 0.74f else 1f)
+            .setDuration(180L)
+            .start()
+        if (collapsed) {
+            headerSubtitle.animate().alpha(0f).setDuration(120L).withEndAction {
+                if (headerCollapsed) headerSubtitle.visibility = View.INVISIBLE
+            }.start()
+        } else {
+            headerSubtitle.visibility = View.VISIBLE
+            headerSubtitle.animate().alpha(1f).setDuration(160L).start()
+        }
+    }
+
+    private fun onGridScrolled(view: AbsListView, firstVisible: Int) {
+        val top = view.getChildAt(0)?.top ?: 0
+        collapseHeader(firstVisible > 0 || top < -dp(6))
+    }
+
     // ---------------------------------------------------------------- tab 1: 사진
     private fun showPhotosScreen() {
         content.removeAllViews()
         adapter = null
-        photoCountText = null
+        countChip = null
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Palette.BG)
         }
         content.addView(root, matchParent())
+        setHeader("사진", photoHeaderLine())
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(2), dp(12), dp(8))
-        }
-        header.addView(chip(if (groupByDate) "날짜별" else "폴더별") {
-            groupByDate = !groupByDate
-            rebuildScreen()
-        })
-        header.addView(chip(FILTERS[filterIndex]) { showFilterDialog() })
-        val count = TextView(this).apply {
-            text = "${filtered.size}장"
-            textSize = 15f
-            setTextColor(Palette.SUB)
-            gravity = Gravity.CENTER_VERTICAL or Gravity.END
-            setPadding(dp(6), 0, dp(4), 0)
-        }
-        header.addView(count, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        photoCountText = count
-        root.addView(header)
+        root.addView(chipsRow())
 
         if (filtered.isEmpty()) {
             screenPhotos = emptyList()
-            root.addView(emptyView(if (photos.isEmpty()) "사진이 없습니다" else "조건에 맞는 사진이 없습니다"))
+            root.addView(emptyView(if (allMedia().isEmpty()) "사진이 없습니다" else "조건에 맞는 사진이 없습니다"))
             return
         }
 
-        val listView = ListView(this).apply {
-            divider = null
-            dividerHeight = 0
-            setBackgroundColor(Palette.BG)
+        val grid = buildGrid(filtered)
+        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        Ui.riseIn(grid)
+    }
+
+    private fun photoHeaderLine(): String {
+        val all = visibleMedia()
+        if (all.isEmpty()) return "사진을 불러오는 중…"
+        val vids = all.count { it.isVideo }
+        return buildString {
+            append("${all.size}장")
+            if (vids > 0) append(" · 동영상 $vids")
+            append(" · ${TextUtil.formatBytes(all.sumOf { it.size })}")
+            val fav = all.count { prefs.isFavorite(it.id) }
+            if (fav > 0) append(" · 즐겨찾기 $fav")
         }
+    }
+
+    /** 사진 탭 위 칩 줄: 보기(일/월/연도) · 유형 · 열 수 · 장수. */
+    private fun chipsRow(): HorizontalScrollView {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(2), dp(10), dp(6))
+        }
+        row.addView(pillChip(this, "보기 " + viewMode.short + " ▾", selected = viewMode != ViewMode.DAY) {
+            showViewModeDialog()
+        }, chipParams())
+        row.addView(pillChip(this, TYPE_FILTERS[typeFilter], selected = typeFilter != 0) {
+            showTypeDialog()
+        }, chipParams())
+        row.addView(pillChip(this, "▦ ${columns}열", selected = false) {
+            setColumns(if (columns >= 5) 3 else columns + 1)
+        }, chipParams())
+        val count = TextView(this).apply {
+            text = "${filtered.size}장"
+            textSize = 13f
+            setTextColor(Palette.SUB_2)
+            setPadding(dp(6), 0, dp(4), 0)
+            maxLines = 1
+        }
+        countChip = count
+        row.addView(count)
+        return HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Palette.BG)
+            addView(row)
+        }
+    }
+
+    private fun chipParams() = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+    ).apply { rightMargin = dp(6) }
+
+    private fun showViewModeDialog() {
+        val labels = arrayOf("일별 — 하루씩 묶어 보기", "월별 — 한 달씩 묶어 보기", "연도별 — 한 해씩 묶어 보기")
+        AlertDialog.Builder(this)
+            .setTitle("어떻게 묶어 볼까요?")
+            .setItems(labels) { _, which ->
+                setViewMode(ViewMode.values()[which])
+            }
+            .show()
+    }
+
+    /** 보기 단위 바꾸기(일·월·연도). */
+    internal fun setViewMode(mode: ViewMode) {
+        viewMode = mode
+        prefs.viewMode = mode
+        rebuildScreen()
+        toast(mode.label + " 보기")
+    }
+
+    private fun showTypeDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("무엇을 볼까요?")
+            .setItems(TYPE_FILTERS.toTypedArray()) { _, which ->
+                typeFilter = which
+                rebuildScreen()
+            }
+            .show()
+    }
+
+    /** 열 수 바꾸기(칩·핀치). 스크롤 위치를 기억해 같은 곳을 보여 준다. */
+    private fun setColumns(newColumns: Int) {
+        val cols = newColumns.coerceIn(3, 5)
+        if (cols == columns && prefs.gridColumns == cols) return
+        columns = cols
+        prefs.gridColumns = cols
+        val position = (findGrid()?.firstVisiblePosition) ?: 0
+        rebuildScreen()
+        findGrid()?.setSelection(position)
+        status("사진을 ${cols}열로 봅니다")
+    }
+
+    private fun findGrid(): PinchGridView? {
+        fun walk(v: View): PinchGridView? {
+            if (v is PinchGridView) return v
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))?.let { return it }
+            return null
+        }
+        return walk(content)
+    }
+
+    private fun cellPx(): Int {
+        val w = resources.displayMetrics.widthPixels
+        // 좌우 1dp 여백 + 칸 사이 2dp(1dp×2) 간격
+        val gaps = dp(2) * columns + dp(2)
+        return ((w - gaps) / columns).coerceAtLeast(dp(60))
+    }
+
+    /** 검색어·유형이 바뀔 때 목록만 다시 그린다(검색 입력 포커스 유지). */
+    private fun refreshPhotoList() {
+        applyFilter()
+        val ad = adapter
+        if (ad != null && currentTab == TAB_PHOTOS && albumDetail == null && cleanScreen == null && !trashScreen) {
+            screenPhotos = filtered
+            ad.updateLayout(columns, cellPx())
+            ad.rows = buildRows(filtered)
+            countChip?.text = "${filtered.size}장"
+            headerSubtitle.text = photoHeaderLine()
+        } else {
+            rebuildScreen()
+        }
+    }
+
+    private fun buildRows(list: List<PhotoInfo>): List<GalleryListAdapter.Row> =
+        GalleryListAdapter.toRows(MediaGrouping.groups(list, viewMode), columns)
+
+    /** 그리드 하나를 만들고 스크롤·핀치·드래그 선택을 연결한다. */
+    private fun buildGrid(list: List<PhotoInfo>, groups: List<MediaGroup>? = null): PinchGridView {
+        val grid = PinchGridView(this)
         val ad = GalleryListAdapter(
             this, thumbs, prefs, cellPx(),
             { p -> onPhotoClick(p) },
             { p -> selectPhoto(p) },
             { v, e -> gridDrag?.onCellTouch(v, e) == true }
         )
-        ad.rows = buildRows(filtered)
-        screenPhotos = filtered
-        attachGrid(listView, ad)
-        root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-    }
-
-    /**
-     * 검색어·필터가 바뀔 때 목록만 다시 그린다.
-     * 화면을 통째로 다시 만들면 검색 입력의 포커스와 커서가 사라지므로 목록만 바꾼다.
-     */
-    private fun refreshPhotoList() {
-        applyFilter()
-        val ad = adapter
-        if (ad != null && currentTab == TAB_PHOTOS && albumDetail == null && cleanScreen == null) {
-            screenPhotos = filtered
-            ad.rows = buildRows(filtered)
-            photoCountText?.text = "${filtered.size}장"
-        } else {
-            rebuildScreen()
-        }
-    }
-
-    private fun buildRows(list: List<PhotoInfo>): List<GalleryListAdapter.Row> {
-        val rows = ArrayList<GalleryListAdapter.Row>()
-        if (groupByDate) {
-            val groups = list.groupBy { TextUtil.dayKey(it.time) }.toList().sortedByDescending { it.first }
-            for ((_, group) in groups) {
-                rows.add(
-                    GalleryListAdapter.Row.Header(
-                        TextUtil.dayLabel(group.first().time),
-                        "${group.size}장 · ${TextUtil.formatBytes(group.sumOf { it.size })}"
-                    )
-                )
-                group.sortedByDescending { it.time }.chunked(3)
-                    .forEach { rows.add(GalleryListAdapter.Row.PhotoRow(it)) }
+        ad.columns = columns
+        ad.rows = if (groups != null) GalleryListAdapter.toRows(groups, columns) else buildRows(list)
+        screenPhotos = list
+        attachGrid(grid, ad)
+        grid.columns = columns
+        grid.onColumnsChange = { proposed -> setColumns(proposed) }
+        grid.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView, scrollState: Int) {}
+            override fun onScroll(view: AbsListView, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) {
+                onGridScrolled(view, firstVisibleItem)
             }
-        } else {
-            val groups = list.groupBy { it.bucket }.toList().sortedByDescending { it.second.size }
-            for ((bucket, group) in groups) {
-                rows.add(
-                    GalleryListAdapter.Row.Header(
-                        bucket,
-                        "${group.size}장 · ${TextUtil.formatBytes(group.sumOf { it.size })}"
-                    )
-                )
-                group.sortedByDescending { it.time }.chunked(3)
-                    .forEach { rows.add(GalleryListAdapter.Row.PhotoRow(it)) }
-            }
-        }
-        return rows
+        })
+        return grid
     }
 
     private fun onPhotoClick(p: PhotoInfo) {
@@ -490,57 +677,55 @@ class MainActivity : ComponentActivity() {
         if (ad.selected.isEmpty()) hideSelectionBar() else showSelectionBar()
     }
 
-    private fun showFilterDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("무엇을 볼까요?")
-            .setItems(FILTERS.toTypedArray()) { _, which ->
-                filterIndex = which
-                rebuildScreen()
-            }
-            .show()
-    }
-
     // ---------------------------------------------------------------- tab 2: 앨범
-    /** 앨범 목록 — 삼성 갤러리처럼 3열 정사각 둥근 카드. */
+    private data class Album(
+        val title: String,
+        val count: Int,
+        val bytes: Long,
+        val thumb: PhotoInfo?,
+        val photos: List<PhotoInfo>,
+        val smart: Boolean = false,
+        val isTrash: Boolean = false
+    )
+
+    /** 앨범 탭 — 스마트 앨범 줄 + 폰 폴더 3열 카드. */
     private fun showAlbumsScreen() {
         content.removeAllViews()
         adapter = null
         screenPhotos = emptyList()
+        val smart = smartAlbums()
+        val folders = folderAlbums()
+        setHeader("앨범", "스마트 앨범 ${smart.size}개 · 폰 폴더 ${folders.size}개")
+
         val scroll = ScrollView(this).apply { setBackgroundColor(Palette.BG) }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(6), dp(2), dp(6), dp(24))
+            setPadding(0, dp(2), 0, dp(24))
         }
         scroll.addView(box)
         content.addView(scroll, matchParent())
 
-        val head = LinearLayout(this).apply {
+        box.addView(Ui.sectionTitle(this, "스마트 앨범"))
+        val strip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(2), dp(8), dp(10))
+            setPadding(dp(12), 0, dp(6), dp(2))
         }
-        head.addView(TextView(this).apply {
-            text = "앨범"
-            textSize = 25f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Palette.TEXT)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        head.addView(TextView(this).apply {
-            text = "${photos.size}장"
-            textSize = 14f
-            setTextColor(Palette.SUB)
+        for (a in smart) strip.addView(smartAlbumCard(a))
+        box.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(strip)
         })
-        box.addView(head)
 
-        val list = albums()
+        box.addView(Ui.sectionTitle(this, "폰 폴더"))
+        val list = folders
         if (list.isEmpty()) {
-            box.addView(emptyView("앨범이 없습니다"))
+            box.addView(emptyView("폴더가 없습니다"))
             return
         }
-
         val grid = LinearLayout(this).apply {
             id = R.id.albumGrid
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(2), dp(6), dp(4))
         }
         box.addView(grid)
         val size = albumCellPx()
@@ -554,6 +739,9 @@ class MainActivity : ComponentActivity() {
             }
             grid.addView(line)
         }
+        scroll.setOnScrollChangeListener { _, _, _, _, _ ->
+            collapseHeader(scroll.scrollY > dp(8))
+        }
     }
 
     private fun albumCellPx(): Int {
@@ -562,49 +750,123 @@ class MainActivity : ComponentActivity() {
         return (w - dp(12) - dp(18)) / 3
     }
 
-    /** 기본 앨범(최근 항목·즐겨찾기·스크린샷) + 폰의 폴더(다운로드·세방·버스·카메라…). */
-    private fun albums(): List<Album> {
+    private fun smartAlbums(): List<Album> {
+        val all = visibleMedia()
+        val vids = all.filter { it.isVideo }
+        val favs = all.filter { prefs.isFavorite(it.id) }
+        val shots = all.filter { it.isScreenshot }
+        val trashPhotos = trashPhotos()
         val out = ArrayList<Album>()
-        val important = photos.filter { prefs.isImportant(it.id) }
-        val shots = photos.filter { it.isScreenshot }
-        if (photos.isNotEmpty()) {
-            out.add(Album("최근 항목", photos.size, photos.sumOf { it.size }, photos.first(), photos))
-        }
+        out.add(Album("전체 사진", all.size, all.sumOf { it.size }, all.firstOrNull(), all, smart = true))
+        out.add(Album("동영상", vids.size, vids.sumOf { it.size }, vids.firstOrNull(), vids, smart = true))
+        out.add(Album("즐겨찾기", favs.size, favs.sumOf { it.size }, favs.firstOrNull(), favs, smart = true))
+        out.add(Album("스크린샷", shots.size, shots.sumOf { it.size }, shots.firstOrNull(), shots, smart = true))
         out.add(
-            Album(
-                "즐겨찾기", important.size, important.sumOf { it.size },
-                important.firstOrNull(), important
-            )
+            Album("휴지통", trashPhotos.size, trashPhotos.sumOf { it.size }, trashPhotos.firstOrNull(), trashPhotos, smart = true, isTrash = true)
         )
-        out.add(Album("스크린샷", shots.size, shots.sumOf { it.size }, shots.firstOrNull(), shots))
-        for ((name, count, bytes) in repo.folders(photos)) {
-            if (name == "스크린샷" && shots.isNotEmpty()) continue
-            val inFolder = photos.filter { it.bucket == name }.sortedByDescending { it.time }
+        return out
+    }
+
+    private fun folderAlbums(): List<Album> {
+        val all = visibleMedia()
+        val out = ArrayList<Album>()
+        for ((name, count, bytes) in repo.folders(all)) {
+            val inFolder = all.filter { it.bucket == name }.sortedByDescending { it.time }
             out.add(Album(name, count, bytes, inFolder.firstOrNull(), inFolder))
         }
         return out
     }
 
-    /** 앨범 카드 하나 — 대표 사진 위에 아래쪽 어두운 그라데이션 + 큼지막한 이름 + 장수. */
+    /** 스마트 앨범 카드 — 작은 둥근 타일(사진 대표 + 이름 + 장수). */
+    private fun smartAlbumCard(a: Album): View {
+        val w = dp(122)
+        val h = dp(104)
+        val card = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(w, h).apply {
+                setMargins(dp(4), 0, dp(4), dp(6))
+            }
+            background = roundedBackground(Palette.SURFACE, dp(16), Palette.alpha(Color.WHITE, 0.05f))
+            clipToOutline = true
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            isClickable = true
+            contentDescription = "스마트 앨범 ${a.title} ${a.count}장"
+            setOnClickListener { openAlbum(a) }
+        }
+        val thumb = a.thumb
+        if (thumb != null) {
+            val iv = ImageView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                alpha = 0.55f
+            }
+            card.addView(iv)
+            thumbs.load(thumb, w) { bmp -> if (bmp != null) iv.setImageBitmap(bmp) }
+        } else {
+            card.addView(ImageView(this).apply {
+                setImageResource(
+                    when (a.title) {
+                        "동영상" -> R.drawable.ic_video
+                        "즐겨찾기" -> R.drawable.ic_heart
+                        "스크린샷" -> R.drawable.ic_photo
+                        "휴지통" -> R.drawable.ic_trash
+                        else -> R.drawable.ic_albums
+                    }
+                )
+                setColorFilter(Palette.SUB_2)
+                layoutParams = FrameLayout.LayoutParams(dp(30), dp(30)).apply {
+                    gravity = Gravity.TOP or Gravity.END
+                    topMargin = dp(12)
+                    rightMargin = dp(12)
+                }
+            })
+        }
+        card.addView(View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            background = bottomFade(topColor = Color.parseColor("#33000000"))
+        })
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(10), dp(10))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.BOTTOM }
+        }
+        col.addView(Ui.text(this, a.title, 15f, Palette.TEXT, bold = true, maxLines = 1, ellipsizeEnd = true))
+        col.addView(Ui.text(this, "${a.count}장", 12f, Palette.SUB))
+        card.addView(col)
+        Ui.pressable(card)
+        return card
+    }
+
+    private fun openAlbum(a: Album) {
+        if (a.isTrash) {
+            trashScreen = true
+            albumDetail = null
+            rebuildScreen()
+        } else {
+            albumDetail = a
+            rebuildScreen()
+        }
+    }
+
+    /** 폴더 앨범 카드 — 3열 정사각 둥근 카드. */
     private fun albumCard(a: Album, size: Int): FrameLayout {
         val card = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(size, size).apply {
                 setMargins(dp(3), dp(3), dp(3), dp(3))
             }
-            background = roundedBackground(Palette.CARD, dp(16))
+            background = roundedBackground(Palette.SURFACE_2, dp(16))
             clipToOutline = true
             outlineProvider = ViewOutlineProvider.BACKGROUND
+            isClickable = true
             contentDescription = "앨범 ${a.title} ${a.count}장"
-            setOnClickListener {
-                albumDetail = a
-                rebuildScreen()
-            }
+            setOnClickListener { openAlbum(a) }
         }
         card.addView(View(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Palette.CARD_2)
+            setBackgroundColor(Palette.SURFACE_2)
         })
 
         val thumb = a.thumb
@@ -621,7 +883,7 @@ class MainActivity : ComponentActivity() {
         } else {
             card.addView(ImageView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(dp(44), dp(44)).apply { gravity = Gravity.CENTER }
-                setImageResource(if (a.title == "즐겨찾기") R.drawable.ic_clean else R.drawable.ic_albums)
+                setImageResource(R.drawable.ic_folder)
                 setColorFilter(Palette.SUB_2)
             })
         }
@@ -637,36 +899,80 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(8), dp(10), dp(9))
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
             ).apply { gravity = Gravity.BOTTOM }
         }
-        texts.addView(TextView(this).apply {
-            text = if (a.title == "즐겨찾기") "즐겨찾기 ★" else a.title
-            textSize = 16f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Palette.TEXT)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
+        texts.addView(Ui.text(this, a.title, 15f, Palette.TEXT, bold = true, maxLines = 2, ellipsizeEnd = true).apply {
             setShadowLayer(4f, 0f, 1f, Color.BLACK)
         })
-        texts.addView(TextView(this).apply {
-            text = "${a.count}"
-            textSize = 13f
-            setTextColor(Palette.SUB)
+        texts.addView(Ui.text(this, "${a.count}장", 12f, Palette.SUB).apply {
             setShadowLayer(4f, 0f, 1f, Color.BLACK)
         })
         card.addView(texts)
+        Ui.pressable(card)
         return card
     }
 
-    /** 앨범 카드를 눌렀을 때 — 그 앨범 사진만 3열로 보여 준다. 뒤로가기로 앨범 목록에 돌아온다. */
+    /** 앨범 카드를 눌렀을 때 — 그 앨범 사진만 보여 준다. 뒤로가기로 앨범 목록에 돌아온다. */
     private fun showAlbumDetail(stored: Album) {
         // 사진 목록이 바뀌었으면(삭제·정리 후) 앨범 내용을 다시 계산한다.
-        val a = albums().firstOrNull { it.title == stored.title }
-            ?: if (stored.title == "최근 항목") Album(stored.title, 0, 0, null, emptyList()) else stored
+        val a = (smartAlbums() + folderAlbums()).firstOrNull { it.title == stored.title && it.isTrash == stored.isTrash }
+            ?: stored
         albumDetail = a
         content.removeAllViews()
         adapter = null
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Palette.BG)
+        }
+        content.addView(root, matchParent())
+        setHeader(a.title, "${a.photos.size}장 · ${TextUtil.formatBytes(a.bytes)}")
+
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(16), dp(4))
+        }
+        head.addView(ImageView(this).apply {
+            id = R.id.albumBack
+            setImageResource(R.drawable.ic_back)
+            setColorFilter(Palette.TEXT)
+            layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            contentDescription = "앨범 목록으로"
+            setOnClickListener {
+                albumDetail = null
+                trashScreen = false
+                rebuildScreen()
+            }
+        })
+        head.addView(Ui.text(this, "${a.photos.size}장", 14f, Palette.SUB_2, maxLines = 1), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(head)
+
+        val list = a.photos.sortedByDescending { it.time }
+        screenPhotos = list
+        if (list.isEmpty()) {
+            root.addView(emptyView("이 앨범에는 사진이 없습니다"))
+            return
+        }
+        val grid = buildGrid(list)
+        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        Ui.riseIn(grid)
+    }
+
+    // ---------------------------------------------------------------- 휴지통
+    /**
+     * 앱 안 휴지통 — 파일은 그대로 두고 '지운 사진'으로 표시해 갤러리에서 감춘다.
+     * 복원하면 즉시 돌아오고, 영구 삭제는 안드로이드 확인창을 거친다.
+     */
+    private fun showTrashScreen() {
+        content.removeAllViews()
+        adapter = null
+        setHeader("휴지통", "30일 동안 보관 · 복원하면 바로 돌아옵니다")
+        val list = trashPhotos()
+        screenPhotos = list
+        setSelectionActionsForTrash(true)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Palette.BG)
@@ -676,70 +982,118 @@ class MainActivity : ComponentActivity() {
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(2), dp(14), dp(6))
+            setPadding(dp(8), 0, dp(16), dp(4))
         }
-        head.addView(TextView(this).apply {
+        head.addView(ImageView(this).apply {
             id = R.id.albumBack
-            text = "‹"
-            textSize = 30f
-            setTextColor(Palette.TEXT)
-            gravity = Gravity.CENTER
-            setPadding(dp(10), 0, dp(10), dp(2))
+            setImageResource(R.drawable.ic_back)
+            setColorFilter(Palette.TEXT)
+            layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             contentDescription = "앨범 목록으로"
             setOnClickListener {
-                albumDetail = null
+                trashScreen = false
+                setSelectionActionsForTrash(false)
                 rebuildScreen()
             }
         })
-        head.addView(TextView(this).apply {
-            text = if (a.title == "즐겨찾기") "즐겨찾기 ★" else a.title
-            textSize = 22f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Palette.TEXT)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        head.addView(TextView(this).apply {
-            text = "${a.photos.size}장"
-            textSize = 14f
-            setTextColor(Palette.SUB)
-        })
+        head.addView(Ui.text(this, "${list.size}장 · ${TextUtil.formatBytes(list.sumOf { it.size })}", 14f, Palette.SUB_2, maxLines = 1),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(head)
 
-        val list = a.photos.sortedByDescending { it.time }
-        screenPhotos = list
+        val entries = prefs.trashEntries()
+        val expired = TrashLog.expired(entries, System.currentTimeMillis())
         if (list.isEmpty()) {
-            root.addView(emptyView("이 앨범에는 사진이 없습니다"))
+            root.addView(emptyView("휴지통이 비어 있습니다"))
             return
         }
-        val listView = ListView(this).apply {
-            divider = null
-            dividerHeight = 0
-            setBackgroundColor(Palette.BG)
+        root.addView(Ui.text(this, "사진을 골라 아래에서 복원하거나 영구 삭제하세요.\n" +
+            if (expired.isNotEmpty()) "보관 기간이 지난 사진 ${expired.size}장이 있습니다."
+            else "30일이 지나도 저절로 지워지지 않습니다.", 13f, Palette.SUB).apply {
+            setPadding(dp(18), dp(2), dp(18), dp(6))
+        })
+
+        val grid = buildGrid(list)
+        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(8), dp(8), dp(10))
+            background = roundedBackground(Palette.SURFACE, dp(18))
         }
-        val ad = GalleryListAdapter(
-            this, thumbs, prefs, cellPx(),
-            { p -> onPhotoClick(p) },
-            { p -> selectPhoto(p) },
-            { v, e -> gridDrag?.onCellTouch(v, e) == true }
-        )
-        ad.rows = buildRows(list)
-        attachGrid(listView, ad)
-        root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        bar.addView(actionButton("복원", Palette.OK) {
+            val sel = selectedPhotos().ifEmpty { list }
+            restoreFromTrash(sel)
+        }, weightWithMargin())
+        bar.addView(actionButton("영구 삭제", Palette.DANGER) {
+            val sel = selectedPhotos().ifEmpty { list }
+            confirmPermanentDelete(sel)
+        }, weightWithMargin())
+        root.addView(bar)
+    }
+
+    /** 지금 휴지통에 있는 사진(실제 파일이 남아 있는 것만). */
+    private fun trashPhotos(): List<PhotoInfo> {
+        val entries = prefs.trashEntries()
+        if (entries.isEmpty()) return emptyList()
+        val byId = allMedia().associateBy { it.id }
+        return entries.mapNotNull { byId[it.id] }
+    }
+
+    private fun setSelectionActionsForTrash(on: Boolean) {
+        for (v in selActionRows) v.visibility = if (on) View.GONE else View.VISIBLE
+    }
+
+    private fun confirmMoveToTrash(list: List<PhotoInfo>) {
+        if (list.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle("${list.size}장을 휴지통으로 옮길까요?")
+            .setMessage("30일 동안 복원할 수 있습니다.\n파일은 지워지지 않고 갤러리에서만 감춥니다.\n휴지통에서 영구 삭제하면 그때 실제로 지워집니다.")
+            .setPositiveButton("휴지통으로") { _, _ -> moveToTrash(list) }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun moveToTrash(list: List<PhotoInfo>) {
+        if (list.isEmpty()) return
+        val now = System.currentTimeMillis()
+        prefs.addToTrash(list.map { TrashLog.from(it, now) })
+        toast("${list.size}장을 휴지통으로 옮겼습니다 · 30일 동안 복원할 수 있습니다")
+        rebuildScreen()
+        status("휴지통으로 ${list.size}장 옮김 · 30일 동안 복원할 수 있습니다")
+    }
+
+    private fun restoreFromTrash(list: List<PhotoInfo>) {
+        if (list.isEmpty()) {
+            toast("복원할 사진이 없습니다")
+            return
+        }
+        prefs.restoreFromTrash(list.map { it.id })
+        toast("${list.size}장을 복원했습니다")
+        hideSelectionBar()
+        rebuildScreen()
+        status("${list.size}장을 복원했습니다")
     }
 
     // ---------------------------------------------------------------- tab 3: 정리
+    private sealed class CleanScreen {
+        class Dup(val groups: List<DupFinder.DupGroup>) : CleanScreen()
+        class Photos(val title: String, val subtitle: String, val list: List<PhotoInfo>) : CleanScreen()
+    }
+
     private fun showCleanupScreen() {
         content.removeAllViews()
         adapter = null
-        val scroll = ScrollView(this)
+        setHeader("정리", "중복·스크린샷·큰 사진을 한 번에")
+        val scroll = ScrollView(this).apply { setBackgroundColor(Palette.BG) }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(20))
+            setPadding(dp(10), dp(4), dp(10), dp(20))
         }
         scroll.addView(box)
         content.addView(scroll, matchParent())
 
+        box.addView(summaryHero())
         box.addView(card(
             "내 사진 현황",
             "사진 ${photos.size}장 · 합계 ${TextUtil.formatBytes(photos.sumOf { it.size })}\n" +
@@ -773,29 +1127,51 @@ class MainActivity : ComponentActivity() {
             listOf("큰 사진 보기" to { openPhotoScreen("큰 사진", "폰 용량을 많이 차지합니다", big) })
         ))
 
+        val trashed = prefs.trashEntries()
+        box.addView(card(
+            "휴지통",
+            if (trashed.isEmpty()) "휴지통이 비어 있습니다."
+            else "${trashed.size}장 · ${TextUtil.formatBytes(TrashLog.totalBytes(trashed))} · 30일 보관",
+            listOf(
+                "휴지통 열기" to {
+                    currentTab = TAB_FOLDERS
+                    trashScreen = true
+                    rebuildScreen()
+                }
+            )
+        ))
+
         val tree = prefs.treeUri
         box.addView(card(
             "SD 카드 폴더",
-            if (tree == null) "아직 폴더를 고르지 않았습니다. 'SD 카드 고르기'를 눌러 한 번만 지정하면 됩니다."
+            if (tree == null) "아직 폴더를 고르지 않았습니다. 'SD 카드 고르기'를 한 번만 누르면 됩니다."
             else "지정된 폴더: ${prettyTree(tree)}",
             listOf("SD 카드 고르기" to { chooseSdFolder() })
         ))
+        scroll.setOnScrollChangeListener { _, _, _, _, _ ->
+            collapseHeader(scroll.scrollY > dp(8))
+        }
     }
 
-    // ---------------------------------------------------------------- tab 3 결과 화면
-    /** 앨범 카드 하나(최근 항목·즐겨찾기·스크린샷·폰 폴더). */
-    private data class Album(
-        val title: String,
-        val count: Int,
-        val bytes: Long,
-        val thumb: PhotoInfo?,
-        val photos: List<PhotoInfo>
-    )
-
-    /** 정리 탭의 결과 화면(중복 묶음 / 사진 목록). 뒤로가기 한 번이면 정리 홈으로 돌아온다. */
-    private sealed class CleanScreen {
-        class Dup(val groups: List<DupFinder.DupGroup>) : CleanScreen()
-        class Photos(val title: String, val subtitle: String, val list: List<PhotoInfo>) : CleanScreen()
+    /** 정리 탭 맨 위 요약 — 절약할 수 있는 용량을 크게. */
+    private fun summaryHero(): LinearLayout {
+        val dups = DupFinder.findDuplicates(photos)
+        val shots = DupFinder.findScreenshots(photos)
+        val waste = dups.sumOf { it.wastedBytes } + shots.sumOf { it.size }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = roundedBackground(Palette.SURFACE, dp(20), Palette.alpha(Palette.ACCENT, 0.35f))
+        }
+        box.addView(Ui.text(this, "정리하면 비울 수 있는 공간", 13f, Palette.SUB))
+        box.addView(Ui.text(this, TextUtil.formatBytes(waste), 30f, Palette.TEXT, bold = true).apply {
+            setPadding(0, dp(2), 0, dp(4))
+        })
+        box.addView(Ui.text(this, "중복 ${dups.size}묶음 · 스크린샷 ${shots.size}장", 13f, Palette.SUB_2))
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.setMargins(0, dp(4), 0, dp(6))
+        box.layoutParams = lp
+        return box
     }
 
     private fun showCleanScreen(screen: CleanScreen) {
@@ -819,7 +1195,6 @@ class MainActivity : ComponentActivity() {
         rebuildScreen()
     }
 
-    /** 결과 화면을 닫고 정리 홈으로 돌아간다. */
     private fun closeCleanScreen() {
         cleanScreen = null
         rebuildScreen()
@@ -836,42 +1211,41 @@ class MainActivity : ComponentActivity() {
         resultPhotos = removable
         content.removeAllViews()
         adapter = null
+        setHeader("중복 ${groups.size}묶음", "대상 ${removable.size}장 · 약 ${TextUtil.formatBytes(groups.sumOf { it.wastedBytes })}")
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Palette.BG)
         }
         content.addView(root, matchParent())
         root.addView(titleBar("중복 ${groups.size}묶음"))
-        root.addView(TextView(this).apply {
-            text = "묶음마다 큰 사진(★ 없는 쪽)을 남기고 나머지를 지웁니다.\n" +
-                "지우기 전에 SD 카드로 옮길 수 있습니다.\n대상 ${removable.size}장 · 약 ${TextUtil.formatBytes(groups.sumOf { it.wastedBytes })}"
-            textSize = 15f
-            setTextColor(Palette.SUB)
+        root.addView(Ui.text(this, "묶음마다 큰 사진(★ 없는 쪽)을 남기고 나머지를 지웁니다.\n" +
+            "지우기 전에 SD 카드로 옮길 수 있습니다.\n대상 ${removable.size}장 · 약 ${TextUtil.formatBytes(groups.sumOf { it.wastedBytes })}", 14f, Palette.SUB).apply {
             setPadding(dp(18), dp(2), dp(18), dp(8))
         })
-        val listView = ListView(this).apply { setBackgroundColor(Palette.BG) }
+        val grid = PinchGridView(this)
         val ad = GalleryListAdapter(
             this, thumbs, prefs, cellPx(),
             { p -> onPhotoClick(p) },
             { p -> selectPhoto(p) },
             { v, e -> gridDrag?.onCellTouch(v, e) == true }
         )
+        ad.columns = columns
         val rows = ArrayList<GalleryListAdapter.Row>()
         for ((i, g) in groups.withIndex()) {
-            rows.add(GalleryListAdapter.Row.Header("묶음 ${i + 1}", "${g.photos.size}장 중 ${g.removable.size}장 삭제 추천 · ${g.reason}"))
-            rows.add(GalleryListAdapter.Row.PhotoRow(g.photos))
+            rows.add(GalleryListAdapter.Row.Header("묶음 ${i + 1}", "${g.photos.size}장 중 ${g.removable.size}장 정리 추천 · ${g.reason}"))
+            for (chunk in g.photos.chunked(columns)) rows.add(GalleryListAdapter.Row.PhotoRow(chunk))
         }
         ad.rows = rows
         screenPhotos = groups.flatMap { it.photos }
-        attachGrid(listView, ad)
-        root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        attachGrid(grid, ad)
+        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setPadding(dp(6), dp(6), dp(6), dp(8))
         }
         bar.addView(button("SD 카드로 옮기기") { moveToSd(resultPhotos) { CategoryClassifier.classify(it) } }, weight())
-        bar.addView(button("지우기") { confirmDelete(resultPhotos) }, weight())
+        bar.addView(button("휴지통") { confirmMoveToTrash(resultPhotos) }, weight())
         bar.addView(button("닫기") { closeCleanScreen() }, weight())
         root.addView(bar)
     }
@@ -882,16 +1256,14 @@ class MainActivity : ComponentActivity() {
         val list = list0.filter { alive.contains(it.id) }
         content.removeAllViews()
         adapter = null
+        setHeader("$title", "${list.size}장 · $subtitle")
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Palette.BG)
         }
         content.addView(root, matchParent())
         root.addView(titleBar("$title · ${list.size}장"))
-        root.addView(TextView(this).apply {
-            text = subtitle
-            textSize = 15f
-            setTextColor(Palette.SUB)
+        root.addView(Ui.text(this, subtitle, 14f, Palette.SUB).apply {
             setPadding(dp(18), dp(2), dp(18), dp(8))
         })
         screenPhotos = list
@@ -899,42 +1271,79 @@ class MainActivity : ComponentActivity() {
             root.addView(emptyView("해당 사진이 없습니다"))
             return
         }
-        val listView = ListView(this).apply { setBackgroundColor(Palette.BG) }
-        val ad = GalleryListAdapter(
-            this, thumbs, prefs, cellPx(),
-            { p -> onPhotoClick(p) },
-            { p -> selectPhoto(p) },
-            { v, e -> gridDrag?.onCellTouch(v, e) == true }
-        )
-        ad.rows = list.chunked(3).map { GalleryListAdapter.Row.PhotoRow(it) }
-        attachGrid(listView, ad)
-        root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val grid = buildGrid(list)
+        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         fun chosen(): List<PhotoInfo> {
-            val sel = list.filter { ad.selected.contains(it.id) }
+            val sel = list.filter { adapter?.selected?.contains(it.id) == true }
             return if (sel.isEmpty()) list else sel
         }
 
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setPadding(dp(6), dp(6), dp(6), dp(8))
         }
         bar.addView(button("전체 선택") {
-            list.forEach { ad.selected.add(it.id) }
-            ad.notifyDataSetChanged()
+            list.forEach { adapter?.selected?.add(it.id) }
+            adapter?.notifyDataSetChanged()
             toast("${list.size}장 선택")
         }, weight())
         bar.addView(button("SD로") { moveToSd(chosen()) { CategoryClassifier.classify(it) } }, weight())
-        bar.addView(button("지우기") { confirmDelete(chosen()) }, weight())
+        bar.addView(button("휴지통") { confirmMoveToTrash(chosen()) }, weight())
         bar.addView(button("닫기") { closeCleanScreen() }, weight())
         root.addView(bar)
+    }
+
+    // ---------------------------------------------------------------- 즐겨찾기·공유
+    private fun toggleFavorite(list: List<PhotoInfo>) {
+        if (list.isEmpty()) return
+        val allFav = list.all { prefs.isFavorite(it.id) }
+        for (p in list) prefs.setFavorite(p.id, !allFav)
+        toast(if (allFav) "${list.size}장 즐겨찾기 해제" else "${list.size}장 즐겨찾기")
+        rebuildScreen()
+    }
+
+    /** 사진·동영상을 다른 앱으로 보낸다(한 장이면 SEND, 여러 장이면 SEND_MULTIPLE). */
+    private fun sharePhotos(list: List<PhotoInfo>, title: String) {
+        if (list.isEmpty()) {
+            toast("보낼 사진이 없습니다")
+            return
+        }
+        val uris = ArrayList<Uri>()
+        for (p in list) uris.add(Uri.parse(p.uriString))
+        val mime = when {
+            list.size == 1 -> list[0].mime.ifBlank { if (list[0].isVideo) "video/*" else "image/*" }
+            list.any { it.isVideo } && list.any { !it.isVideo } -> "*/*"
+            list.all { it.isVideo } -> "video/*"
+            else -> "image/*"
+        }
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uris[0])
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = mime
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            }
+        }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        intent.clipData = ClipData.newRawUri("사진", uris[0]).apply {
+            for (i in 1 until uris.size) addItem(ClipData.Item(uris[i]))
+        }
+        try {
+            startActivity(Intent.createChooser(intent, title))
+        } catch (e: Exception) {
+            toast("공유할 앱을 찾지 못했습니다")
+        }
     }
 
     // ---------------------------------------------------------------- tab 4: 지미
     /**
      * '지미' 탭 — 한 번에 1단계만.
      * 맨 위 카드에 지금 상태에서 할 일 한 가지(필요할 때만 보조 하나)만 크게 보여 준다.
-     * 서버 연결·서버 썸네일 정리 같은 설정성 기능은 '설정' 화면으로 옮겼다(v1.0.4).
+     * 서버 연결·서버 썸네일 정리 같은 설정성 기능은 '설정' 화면에 있다.
      */
     private fun showJimiScreen() {
         content.removeAllViews()
@@ -943,10 +1352,23 @@ class MainActivity : ComponentActivity() {
         jimiCountText = null
         jimiStateText = null
         jimiNoteText = null
+        val job0 = jobStore.load()
+        setHeader(
+            "지미",
+            when (job0.status) {
+                UploadStatus.IDLE -> "사진 정리를 지미에게 맡겨 보세요"
+                UploadStatus.UPLOADING -> "썸네일을 보내는 중"
+                UploadStatus.WAITING_JIMI -> "지미가 분류표를 만드는 중"
+                UploadStatus.READY -> "정리안이 도착했습니다"
+                UploadStatus.APPLYING -> "SD 카드로 정리하는 중"
+                UploadStatus.APPLIED -> "SD 카드 정리 완료"
+                UploadStatus.FAILED -> "작업이 멈췄습니다 — 이어서 하세요"
+            }
+        )
         val scroll = ScrollView(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(20))
+            setPadding(dp(10), dp(4), dp(10), dp(20))
         }
         scroll.addView(box)
         content.addView(scroll, matchParent())
@@ -961,7 +1383,7 @@ class MainActivity : ComponentActivity() {
 
         box.addView(jimiHeroCard(job))
 
-        val important = photos.filter { prefs.isImportant(it.id) }
+        val important = photos.filter { prefs.isFavorite(it.id) }
         box.addView(if (important.isEmpty()) collapsedDriveRow() else driveCard(important))
 
         box.addView(card(
@@ -972,6 +1394,9 @@ class MainActivity : ComponentActivity() {
                 "SD 카드에 이미 있는 사진은 복사하지 않고 폴더만 옮깁니다.",
             emptyList()
         ))
+        scroll.setOnScrollChangeListener { _, _, _, _, _ ->
+            collapseHeader(scroll.scrollY > dp(8))
+        }
     }
 
     /** 서버 주소·토큰이 없을 때의 한 줄 안내(평상시에는 보이지 않는다). */
@@ -998,28 +1423,22 @@ class MainActivity : ComponentActivity() {
 
     private fun openSettings() = startActivity(Intent(this, SettingsActivity::class.java))
 
-    /** 보낼 사진: 화면에서 폴더·필터를 골랐으면 그 목록, 아니면 전체. */
-    private fun uploadTarget(): List<PhotoInfo> =
-        albumDetail?.photos
-            ?: if (filterIndex != 0 || searchQuery.isNotBlank()) filtered else photos
+    /** 보낼 사진: 화면에서만 사진(동영상 제외) — 지미는 사진만 분류한다. */
+    private fun uploadTarget(): List<PhotoInfo> {
+        val base = albumDetail?.photos
+            ?: if (typeFilter != 0 || searchQuery.isNotBlank()) filtered else photos
+        return base.filter { !it.isVideo }
+    }
 
     /**
      * 지미 탭의 메인 카드. 상태마다 '지금 할 일' 한 가지(필요하면 보조 하나)만 보여 준다.
-     * - IDLE: 지미에게 정리 맡기기
-     * - UPLOADING: 진행률 + 업로드 취소
-     * - WAITING_JIMI: 지미가 올려 둔 정리안 확인
-     * - READY: 정리안 요약 + SD 카드에 적용 (보조: 미리보기)
-     * - APPLYING: 진행률·현재 폴더 + 적용 중단
-     * - APPLIED(원본 남음): 남은 옛날 원본 정리하기
-     * - APPLIED(남은 원본 없음): 새로 정리 맡기기
-     * - FAILED: 오류 사유 + 이어서 하기 / 처음부터 다시 하기
      */
     private fun jimiHeroCard(job: JimiJob): LinearLayout {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = roundedBackground(Palette.CARD, dp(18), Palette.DIVIDER)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = roundedBackground(Palette.SURFACE, dp(20), Palette.alpha(Color.WHITE, 0.06f))
         }
 
         val head = LinearLayout(this).apply {
@@ -1028,15 +1447,15 @@ class MainActivity : ComponentActivity() {
         }
         head.addView(TextView(this).apply {
             text = "지미 정리"
-            textSize = 20f
+            textSize = 21f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Palette.TEXT)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         head.addView(TextView(this).apply {
             text = job.status.label
-            textSize = 15f
+            textSize = 14f
             setTextColor(statusColor(job.status))
-            setPadding(dp(10), dp(3), dp(10), dp(3))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             background = roundedBackground(statusBackground(job.status), dp(12))
         })
         box.addView(head)
@@ -1051,14 +1470,14 @@ class MainActivity : ComponentActivity() {
                 progressTintList = ColorStateList.valueOf(statusColor(job.status))
                 progressBackgroundTintList = ColorStateList.valueOf(Palette.DIVIDER)
             }
-            val barLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18))
-            barLp.topMargin = dp(10)
+            val barLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(16))
+            barLp.topMargin = dp(12)
             box.addView(bar, barLp)
             jimiBar = bar
 
             val count = TextView(this).apply {
                 text = UploadProgress.countPercent(job.done, job.total)
-                textSize = 26f
+                textSize = 27f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(Palette.TEXT)
                 setPadding(0, dp(8), 0, 0)
@@ -1071,14 +1490,14 @@ class MainActivity : ComponentActivity() {
             text = jimiStateLine(job)
             textSize = 17f
             setTextColor(Palette.ACCENT)
-            setPadding(0, if (showProgress) dp(2) else dp(8), 0, 0)
+            setPadding(0, if (showProgress) dp(2) else dp(10), 0, 0)
         }
         box.addView(state)
         jimiStateText = state
 
         val note = TextView(this).apply {
             text = UploadProgress.statusNote(job.status, job.updatedAt, job.error)
-            textSize = 15f
+            textSize = 14f
             setTextColor(Palette.SUB)
             setPadding(0, dp(4), 0, dp(2))
         }
@@ -1145,7 +1564,7 @@ class MainActivity : ComponentActivity() {
         this.text = text
         textSize = 19f
         isAllCaps = false
-        minHeight = dp(62)
+        minHeight = dp(60)
         setTypeface(typeface, Typeface.BOLD)
         setTextColor(Color.WHITE)
         background = roundedBackground(Palette.ACCENT, dp(16))
@@ -1153,7 +1572,7 @@ class MainActivity : ComponentActivity() {
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) }
+        ).apply { topMargin = dp(12) }
     }
 
     /** 보조 버튼 — 있어도 그만인 확인용(어두운 테두리). */
@@ -1163,7 +1582,7 @@ class MainActivity : ComponentActivity() {
         isAllCaps = false
         minHeight = dp(48)
         setTextColor(Palette.ACCENT)
-        background = roundedBackground(Palette.CARD_2, dp(14), Palette.DIVIDER)
+        background = roundedBackground(Palette.SURFACE_2, dp(14), Palette.DIVIDER)
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1172,9 +1591,10 @@ class MainActivity : ComponentActivity() {
 
     private fun bodyText(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 15f
+        textSize = 14f
         setTextColor(Palette.SUB)
-        setPadding(0, dp(8), 0, 0)
+        setPadding(0, dp(10), 0, 0)
+        Ui.lineSpacing(this, 3f)
     }
 
     /** READY 상태에서 정리안 요약(폴더별 장수 상위 5개)을 한눈에. */
@@ -1187,17 +1607,17 @@ class MainActivity : ComponentActivity() {
         return "대상 ${plan.items.size}장 · 폴더 ${folders.size}개\n$shown$more"
     }
 
-    /** 중요 ★ 사진이 없을 때는 드라이브 백업 카드를 한 줄로 접어 둔다. */
+    /** 즐겨찾기(★) 사진이 없을 때는 드라이브 백업 카드를 한 줄로 접어 둔다. */
     private fun collapsedDriveRow(): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = roundedBackground(Palette.CARD, dp(18), Palette.DIVIDER)
+            background = roundedBackground(Palette.SURFACE, dp(18), Palette.DIVIDER)
         }
         row.addView(TextView(this).apply {
             text = "중요 ★ 사진 드라이브 백업 — ★ 표시한 사진이 없습니다"
-            textSize = 15f
+            textSize = 14f
             setTextColor(Palette.SUB)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val lp = LinearLayout.LayoutParams(
@@ -1215,7 +1635,7 @@ class MainActivity : ComponentActivity() {
             "② 드라이브 앱으로 보내기: 폰의 드라이브 앱으로 바로 공유합니다.",
         listOf(
             "지미에게 드라이브 백업" to { jimiQueueDrive(important) },
-            "드라이브 앱으로 보내기" to { sendToDriveApp(important) }
+            "드라이브 앱으로 보내기" to { sharePhotos(important, "드라이브로 보내기") }
         )
     )
 
@@ -1526,8 +1946,6 @@ class MainActivity : ComponentActivity() {
     /**
      * 'SD 카드에 적용'.
      * 정리를 실제로 하는 일은 [JimiApplyService](포그라운드 서비스)가 맡는다.
-     * 앱을 나가거나 화면을 꺼도 끝까지 진행되고, 진행률은 상단 알림과 '지미' 탭 진행 카드에 보인다.
-     * 같은 SD 카드 안에 있는 사진은 복사하지 않고 폴더만 옮긴다.
      */
     private fun jimiApplyPlan() {
         val raw = prefs.lastPlanJson
@@ -1671,38 +2089,9 @@ class MainActivity : ComponentActivity() {
         AlertDialog.Builder(this)
             .setTitle("드라이브로 (${list.size}장)")
             .setItems(arrayOf("드라이브 앱으로 바로 보내기", "지미에게 백업 맡기기 (서버 대기열)")) { _, which ->
-                if (which == 0) sendToDriveApp(list) else jimiQueueDrive(list)
+                if (which == 0) sharePhotos(list, "드라이브로 보내기") else jimiQueueDrive(list.filter { !it.isVideo })
             }
             .show()
-    }
-
-    private fun sendToDriveApp(list: List<PhotoInfo>) {
-        if (list.isEmpty()) {
-            toast("보낼 사진이 없습니다")
-            return
-        }
-        val uris = ArrayList<Uri>()
-        for (p in list) uris.add(Uri.parse(p.uriString))
-        val intent = if (uris.size == 1) {
-            Intent(Intent.ACTION_SEND).apply {
-                type = "image/*"
-                putExtra(Intent.EXTRA_STREAM, uris[0])
-            }
-        } else {
-            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "image/*"
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-            }
-        }
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        intent.clipData = android.content.ClipData.newRawUri("사진", uris[0]).apply {
-            for (i in 1 until uris.size) addItem(android.content.ClipData.Item(uris[i]))
-        }
-        try {
-            startActivity(Intent.createChooser(intent, "드라이브로 보내기"))
-        } catch (e: Exception) {
-            toast("공유할 앱을 찾지 못했습니다")
-        }
     }
 
     // ---------------------------------------------------------------- SD 카드
@@ -1739,9 +2128,9 @@ class MainActivity : ComponentActivity() {
         runTask("SD 카드로 정리하는 중… (${list.size}장)", onDone = { msg ->
             status(msg)
             if (toDelete.isNotEmpty()) {
-                deleteWithSystem(toDelete, msg)
+                deleteWithSystem(toDelete, msg, DELETE_MODE_PHOTO)
             } else {
-                showPhotosScreen()
+                rebuildScreen()
             }
         }) {
             val store = SdCardStore(applicationContext, treeUri)
@@ -1761,7 +2150,6 @@ class MainActivity : ComponentActivity() {
                     SdCardStore.Outcome.FAILED -> fail++
                 }
                 if (res.outcome != SdCardStore.Outcome.FAILED) doneCount++
-                // 같은 SD 카드 안에서 옮긴 사진은 원본이 곧 그 파일이라 지우면 안 된다.
                 if (res.deleteOriginal) deletable.add(p)
                 postStatus("SD 카드로 정리하는 중… ${i + 1}/${list.size} — $folder")
             }
@@ -1792,12 +2180,17 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------------------------------------------------------------- 삭제
-    private fun confirmDelete(list: List<PhotoInfo>) {
-        if (list.isEmpty()) return
+    private fun confirmPermanentDelete(list: List<PhotoInfo>) {
+        if (list.isEmpty()) {
+            toast("지울 사진이 없습니다")
+            return
+        }
         AlertDialog.Builder(this)
-            .setTitle("${list.size}장을 지울까요?")
-            .setMessage("폰에서 완전히 지웁니다. 되돌릴 수 없습니다.\nSD 카드로 먼저 옮겨 두는 것이 안전합니다.")
-            .setPositiveButton("지우기") { _, _ -> deleteWithSystem(list, "${list.size}장 삭제") }
+            .setTitle("${list.size}장을 영구 삭제할까요?")
+            .setMessage("휴지통에서 완전히 지웁니다. 되돌릴 수 없습니다.\n확인창에서 '허용'을 누르면 폰에서 지워집니다.")
+            .setPositiveButton("영구 삭제") { _, _ ->
+                deleteWithSystem(list, "${list.size}장 영구 삭제", DELETE_MODE_TRASH)
+            }
             .setNegativeButton("취소", null)
             .show()
     }
@@ -1805,7 +2198,6 @@ class MainActivity : ComponentActivity() {
     /**
      * SD 카드 복사가 확인된 원본을 지운다.
      * 목록은 복사가 끝난 서비스가 남겨 둔 것이라, 앱을 다시 열었을 때도 이 버튼으로 이어서 정리할 수 있다.
-     * 이미 지워진 사진은 빼고 진행한다.
      */
     private fun startPendingDelete() {
         val ids = jobStore.pendingDeleteIds()
@@ -1829,7 +2221,8 @@ class MainActivity : ComponentActivity() {
                 }
                 deleteQueue = alive
                 deleteQueueDeleted = 0
-                deleteQueueFromPending = true
+                deleteQueueFromTrash = false
+                deleteMode = DELETE_MODE_PENDING
                 pendingDeleteMsg = "원본 정리"
                 status("${alive.size}장을 지웁니다. 확인창에서 '허용'을 눌러 주세요.")
                 nextDeleteBatch()
@@ -1841,11 +2234,12 @@ class MainActivity : ComponentActivity() {
      * 시스템 삭제 확인창을 띄운다.
      * 한 번에 [MAX_DELETE_BATCH]장까지만 받는 API 라 그보다 많으면 나눠 차례로 띄운다(4,683장 대응).
      */
-    private fun deleteWithSystem(list: List<PhotoInfo>, message: String) {
+    private fun deleteWithSystem(list: List<PhotoInfo>, message: String, mode: Int) {
         if (list.isEmpty()) return
         deleteQueue = list
         deleteQueueDeleted = 0
-        deleteQueueFromPending = false
+        deleteQueueFromTrash = mode == DELETE_MODE_TRASH
+        deleteMode = mode
         pendingDeleteMsg = message
         nextDeleteBatch()
     }
@@ -1877,7 +2271,7 @@ class MainActivity : ComponentActivity() {
             }
             deleteQueueDeleted = n
             deleteQueue = emptyList()
-            if (deleteQueueFromPending) jobStore.removePendingDeleteIds(all.map { it.id })
+            if (deleteMode != DELETE_MODE_TRASH) jobStore.removePendingDeleteIds(all.map { it.id })
             "$pendingDeleteMsg — ${n}장 완료"
         }
     }
@@ -1887,7 +2281,8 @@ class MainActivity : ComponentActivity() {
         val batch = deleteQueue.take(MAX_DELETE_BATCH)
         deleteQueue = deleteQueue.drop(batch.size)
         deleteQueueDeleted += batch.size
-        if (deleteQueueFromPending) jobStore.removePendingDeleteIds(batch.map { it.id })
+        if (deleteMode != DELETE_MODE_TRASH) jobStore.removePendingDeleteIds(batch.map { it.id })
+        else prefs.restoreFromTrash(batch.map { it.id })
         if (deleteQueue.isNotEmpty()) {
             status("${deleteQueueDeleted}장 지움 · 남은 ${deleteQueue.size}장 확인 중…")
             nextDeleteBatch()
@@ -1897,15 +2292,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun finishDeleteFlow() {
-        val fromPending = deleteQueueFromPending
-        if (fromPending) jobStore.clearPendingDelete()
+        val mode = deleteMode
+        if (mode == DELETE_MODE_PENDING) jobStore.clearPendingDelete()
         val msg = if (deleteQueueDeleted > 0) "$pendingDeleteMsg — ${deleteQueueDeleted}장 완료"
         else pendingDeleteMsg
         deleteQueue = emptyList()
-        deleteQueueFromPending = false
+        deleteMode = DELETE_MODE_PHOTO
         status(msg)
         refreshPhotos(extra = msg)
-        if (fromPending) showJimiScreen()
+        if (mode == DELETE_MODE_PENDING) showJimiScreen()
+        if (mode == DELETE_MODE_TRASH && trashScreen) rebuildScreen()
     }
 
     // ---------------------------------------------------------------- 공통
@@ -1958,15 +2354,15 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 사진 그리드를 화면에 붙이고 v1.0.6 드래그 다중 선택을 연결한다.
-     * 사진 탭·앨범 상세·정리 결과가 모두 같은 방식으로 동작한다.
+     * 사진 그리드를 화면에 붙이고 드래그 다중 선택을 연결한다.
+     * 사진 탭·앨범 상세·정리 결과·휴지통이 모두 같은 방식으로 동작한다.
      */
-    private fun attachGrid(listView: ListView, ad: GalleryListAdapter) {
+    private fun attachGrid(grid: PinchGridView, ad: GalleryListAdapter) {
         gridDrag?.cancel()
         adapter = ad
-        listView.adapter = ad
+        grid.adapter = ad
         gridDrag = GridDragSelector(
-            listView = listView,
+            listView = grid,
             adapter = { adapter },
             density = resources.displayMetrics.density,
             onSelectionChanged = { showSelectionBar() }
@@ -2026,12 +2422,17 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 안드로이드 표준 뒤로가기(OnBackPressedDispatcher).
-     * 선택 해제 → 정리 결과 닫기 → 앨범 상세에서 앨범 목록 → 검색 해제 → 필터 해제
+     * 선택 해제 → 결과·휴지통 닫기 → 앨범 상세에서 앨범 목록 → 검색 해제 → 필터 해제
      * → 다른 탭에서 사진 탭 → (사진 탭 맨 위에서) 두 번 눌러 종료 순서로 되돌린다.
-     * 사진 전체화면(PhotoActivity)·확인창(AlertDialog)은 안드로이드 기본대로 먼저 닫힌다.
      */
     private fun handleBack() {
         if (clearSelectionIfAny()) return
+        if (trashScreen) {
+            trashScreen = false
+            setSelectionActionsForTrash(false)
+            rebuildScreen()
+            return
+        }
         if (cleanScreen != null) {
             closeCleanScreen()
             return
@@ -2045,8 +2446,8 @@ class MainActivity : ComponentActivity() {
             closeSearch()
             return
         }
-        if (filterIndex != 0) {
-            filterIndex = 0
+        if (typeFilter != 0) {
+            typeFilter = 0
             rebuildScreen()
             status("필터를 해제했습니다")
             return
@@ -2072,7 +2473,7 @@ class MainActivity : ComponentActivity() {
         searchInput.requestFocus()
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
-        status("사진 이름이나 폴더 이름으로 찾아보세요")
+        status("이름·폴더·연도·월·'동영상'·'즐겨찾기'로 찾아보세요")
     }
 
     /** 검색어와 검색 줄을 닫는다(뒤로가기·취소). */
@@ -2086,11 +2487,6 @@ class MainActivity : ComponentActivity() {
         status("검색을 닫았습니다")
     }
 
-    private fun cellPx(): Int {
-        val w = resources.displayMetrics.widthPixels
-        return (w - dp(12)) / 3
-    }
-
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun matchParent() = FrameLayout.LayoutParams(
@@ -2099,23 +2495,39 @@ class MainActivity : ComponentActivity() {
 
     private fun weight() = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
 
+    private fun weightWithMargin() = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        setMargins(dp(4), 0, dp(4), 0)
+    }
+
     /** 어두운 바탕의 기본 버튼(파란 글씨 + 얇은 테두리). */
     private fun button(text: String, onClick: () -> Unit): Button = Button(this).apply {
         this.text = text
-        textSize = 16f
+        textSize = 15f
         isAllCaps = false
         minWidth = 0
         minimumWidth = 0
-        minHeight = dp(48)
+        minHeight = dp(46)
         setTextColor(Palette.ACCENT)
-        background = roundedBackground(Palette.CARD_2, dp(12), Palette.DIVIDER, dp(1))
-        setPadding(dp(8), 0, dp(8), 0)
+        background = roundedBackground(Palette.SURFACE_2, dp(14), Palette.DIVIDER, dp(1))
+        setPadding(dp(6), 0, dp(6), 0)
         setOnClickListener { onClick() }
     }
 
     private fun smallButton(text: String, onClick: () -> Unit): Button = button(text, onClick)
 
-    /** 둥근 칩(날짜별·필터). */
+    /** 색을 입힌 큰 버튼(휴지통 복원·영구 삭제). */
+    private fun actionButton(text: String, color: Int, onClick: () -> Unit): Button = Button(this).apply {
+        this.text = text
+        textSize = 16f
+        isAllCaps = false
+        minHeight = dp(50)
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(color)
+        background = roundedBackground(Palette.alpha(color, 0.12f), dp(16), Palette.alpha(color, 0.4f))
+        setOnClickListener { onClick() }
+    }
+
+    /** 둥근 칩(예전 호환). */
     private fun chip(text: String, onClick: () -> Unit): TextView = TextView(this).apply {
         this.text = "$text ▾"
         textSize = 14f
@@ -2131,24 +2543,19 @@ class MainActivity : ComponentActivity() {
 
     private fun titleBar(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 21f
+        textSize = 20f
         setTypeface(typeface, Typeface.BOLD)
         setTextColor(Palette.TEXT)
         setBackgroundColor(Palette.BG)
-        setPadding(dp(18), dp(10), dp(18), dp(8))
+        setPadding(dp(18), dp(6), dp(18), dp(4))
     }
 
     private fun emptyView(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 17f
+        textSize = 16f
         gravity = Gravity.CENTER
         setTextColor(Palette.SUB)
         setPadding(dp(20), dp(40), dp(20), dp(40))
-    }
-
-    private fun divider(): View = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
-        setBackgroundColor(Palette.DIVIDER)
     }
 
     private fun card(title: String, body: String, buttons: List<Pair<String, () -> Unit>>): LinearLayout {
@@ -2156,19 +2563,20 @@ class MainActivity : ComponentActivity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = roundedBackground(Palette.CARD, dp(18), Palette.DIVIDER, dp(1))
+            background = roundedBackground(Palette.SURFACE, dp(18), Palette.alpha(Color.WHITE, 0.05f))
         }
         box.addView(TextView(this).apply {
             text = title
-            textSize = 19f
+            textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Palette.TEXT)
         })
         box.addView(TextView(this).apply {
             text = body
-            textSize = 15f
+            textSize = 14f
             setTextColor(Palette.SUB)
             setPadding(0, dp(6), 0, dp(4))
+            Ui.lineSpacing(this, 2f)
         })
         for ((label, action) in buttons) {
             val lp = LinearLayout.LayoutParams(
@@ -2180,7 +2588,7 @@ class MainActivity : ComponentActivity() {
         val wrapLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        wrapLp.setMargins(0, dp(6), 0, dp(6))
+        wrapLp.setMargins(0, dp(5), 0, dp(5))
         wrap.addView(box, wrapLp)
         return wrap
     }
@@ -2199,7 +2607,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 "사진을 보려면 권한이 필요합니다.\n'사진 및 동영상' 접근을 허용해 주세요."
             }
-            textSize = 18f
+            textSize = 17f
             gravity = Gravity.CENTER
             setTextColor(Palette.TEXT)
         })

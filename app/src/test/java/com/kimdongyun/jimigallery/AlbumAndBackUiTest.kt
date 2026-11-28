@@ -2,6 +2,7 @@ package com.kimdongyun.jimigallery
 
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -21,13 +22,12 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowToast
 
 /**
- * v1.0.5 화면 개편 검증.
- * - 하단 플로팅 알약 네비게이션(사진·앨범·정리·지미)과 상단 바 정리
- * - 앨범 탭의 3열 정사각 둥근 카드, 카드 → 앨범 상세 → 뒤로가기로 목록 복귀
- * - 표준 뒤로가기(OnBackPressedDispatcher) 단계별 동작과 '두 번 눌러 종료'
+ * v2.0.0 화면 검증.
+ * - 하단 플로팅 알약 네비게이션(사진·앨범·정리·지미)과 콜랩싱 헤더
+ * - 앨범 탭의 스마트 앨범(전체 사진·동영상·즐겨찾기·스크린샷·휴지통) + 폴더 3열 카드
+ * - 표준 뒤로가기 단계별 동작과 '두 번 눌러 종료'
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -39,6 +39,9 @@ class AlbumAndBackUiTest {
             "ROBOLECTRIC_JAR_DIR 가 없어 UI 테스트를 건너뜁니다",
             !System.getenv("ROBOLECTRIC_JAR_DIR").isNullOrBlank()
         )
+        org.robolectric.RuntimeEnvironment.getApplication()
+            .getSharedPreferences("jimi_gallery", android.content.Context.MODE_PRIVATE)
+            .edit().clear().commit()
     }
 
     private fun open(): MainActivity =
@@ -57,6 +60,9 @@ class AlbumAndBackUiTest {
     }
 
     private fun content(activity: MainActivity): View = activity.findViewById(R.id.content)
+
+    private fun title(activity: MainActivity): String =
+        activity.findViewById<TextView>(R.id.appTitle).text.toString()
 
     private fun photo(id: Long, name: String, bucket: String, time: Long): PhotoInfo =
         PhotoInfo(
@@ -94,7 +100,7 @@ class AlbumAndBackUiTest {
     }
 
     // ------------------------------------------------------------ 디자인/탭
-    /** 4탭이 상단이 아니라 하단 둥근 알약 바 안에 있고, 이름이 사진·앨범·정리·지미다. */
+    /** 4탭이 하단 둥근 알약 바 안에 있고, 이름이 사진·앨범·정리·지미다. */
     @Test
     fun bottomPillNavHoldsFourTabs() {
         val a = open()
@@ -114,12 +120,10 @@ class AlbumAndBackUiTest {
             }
             assertTrue("탭 ${a.findViewById<TextView>(id).text} 가 하단 바 안에 있어야 합니다", inside)
         }
-        // 상단 바에는 제목과 검색·설정 아이콘만 남는다.
         assertNotNull(a.findViewById<View>(R.id.appTitle))
         assertNotNull(a.findViewById<View>(R.id.btnSearch))
         assertNotNull(a.findViewById<View>(R.id.btnSettings))
 
-        // 화면을 그려 보면 알약 바가 맨 아래에 붙어 있다.
         val decor = a.window.decorView
         decor.measure(
             View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
@@ -132,9 +136,30 @@ class AlbumAndBackUiTest {
         assertTrue("하단 바는 화면 안에: ${loc[1]}+${bar.height}", loc[1] + bar.height <= 1920)
     }
 
-    /** 앨범 탭 = 3열 정사각 둥근 카드, 이름·장수 오버레이. */
+    /** 사진 탭: 오늘 묶음 머리글 + 장수 칩 + 그리드. */
     @Test
-    fun albumTabShowsThreeColumnSquareCards() {
+    fun photoTabShowsDateHeaderAndCount() {
+        val a = open()
+        val now = System.currentTimeMillis()
+        injectPhotos(
+            a,
+            listOf(
+                photo(1, "IMG_0001.jpg", "카메라", now - 60_000),
+                photo(2, "IMG_0002.jpg", "카메라", now - 120_000)
+            )
+        )
+        assertEquals("사진", title(a))
+        val texts = textsIn(content(a))
+        assertTrue("장수 칩: $texts", texts.contains("2장"))
+        val grid = firstListView(content(a))
+        assertNotNull("그리드가 있어야 합니다", grid)
+        val header = (grid!!.adapter as GalleryListAdapter).rows.filterIsInstance<GalleryListAdapter.Row.Header>().first()
+        assertEquals("오늘 묶음 머리글", "오늘", header.title)
+    }
+
+    /** 앨범 탭 = 스마트 앨범 줄 + 폴더 3열 정사각 카드. */
+    @Test
+    fun albumTabShowsSmartAlbumsAndFolderCards() {
         val a = open()
         injectPhotos(
             a,
@@ -146,8 +171,14 @@ class AlbumAndBackUiTest {
         )
         a.findViewById<TextView>(R.id.tab1).performClick()
 
+        assertEquals("앨범", title(a))
+        val texts = textsIn(content(a))
+        for (name in listOf("전체 사진", "동영상", "즐겨찾기", "스크린샷", "휴지통", "카메라")) {
+            assertTrue("$name 이 앨범 화면에 있어야 합니다: $texts", texts.contains(name))
+        }
+
         val grid = a.findViewById<LinearLayout>(R.id.albumGrid)
-        assertNotNull("앨범 그리드가 있어야 합니다", grid)
+        assertNotNull("폴더 그리드가 있어야 합니다", grid)
         val row = grid!!.getChildAt(0) as LinearLayout
         assertEquals("한 줄에 카드 3개", 3, row.childCount)
         val first = row.getChildAt(0).layoutParams as LinearLayout.LayoutParams
@@ -157,34 +188,30 @@ class AlbumAndBackUiTest {
             assertEquals("카드 너비가 같아야 합니다", first.width, lp.width)
         }
         assertTrue("카드는 화면 폭의 1/3 크기", first.width < a.resources.displayMetrics.widthPixels / 2)
-
-        val texts = textsIn(row)
-        assertTrue("첫 카드는 최근 항목: $texts", texts.contains("최근 항목"))
-        assertTrue("즐겨찾기 앨범: $texts", texts.contains("즐겨찾기 ★"))
-        assertTrue("스크린샷 앨범: $texts", texts.contains("스크린샷"))
-        assertTrue("장수가 카드에 보여야 합니다: $texts", texts.contains("3"))
     }
 
-    /** 폰 폴더(버스·세방 등)도 앨범 카드로 나온다. */
+    /** 스마트 앨범 카드를 누르면 그 앨범이 열린다. */
     @Test
-    fun albumTabListsDeviceFolders() {
+    fun smartAlbumOpensDetail() {
         val a = open()
         injectPhotos(
             a,
             listOf(
-                photo(1, "A.jpg", "버스", 3_000L),
-                photo(2, "B.jpg", "세방", 2_000L),
-                photo(3, "C.jpg", "다운로드", 1_000L)
+                photo(1, "IMG_0001.jpg", "카메라", 3_000L),
+                photo(2, "IMG_0002.jpg", "카메라", 2_000L)
             )
         )
         a.findViewById<TextView>(R.id.tab1).performClick()
-        val texts = textsIn(content(a))
-        for (name in listOf("버스", "세방", "다운로드", "최근 항목", "즐겨찾기 ★", "스크린샷")) {
-            assertTrue("$name 앨범 카드가 있어야 합니다: $texts", texts.contains(name))
-        }
+        val folder = findText(content(a), "전체 사진")
+        assertNotNull("전체 사진 카드", folder)
+        var card: View = folder!!
+        while (card.parent is View && !card.isClickable) card = card.parent as View
+        card.performClick()
+        assertEquals("전체 사진", title(a))
+        assertNotNull("앨범 상세 뒤로가기", a.findViewById<View>(R.id.albumBack))
     }
 
-    /** 앨범 카드 → 앨범 상세 → 뒤로가기 → 앨범 목록. */
+    /** 폴더 앨범 카드 → 앨범 상세 → 뒤로가기 → 앨범 목록. */
     @Test
     fun albumCardOpensDetailAndBackReturnsToAlbumList() {
         val a = open()
@@ -202,8 +229,8 @@ class AlbumAndBackUiTest {
         firstCard.performClick()
 
         assertNotNull("앨범 상세에는 뒤로가기 버튼이 있어야 합니다", a.findViewById<View>(R.id.albumBack))
+        assertEquals("앨범 이름이 제목으로", "카메라", title(a))
         val detail = textsIn(content(a))
-        assertTrue("앨범 이름이 제목으로: $detail", detail.contains("최근 항목"))
         assertTrue("앨범 장수: $detail", detail.any { it == "3장" })
         val detailList = firstListView(content(a))
         assertNotNull("앨범 안 사진 목록이 있어야 합니다", detailList)
@@ -224,11 +251,12 @@ class AlbumAndBackUiTest {
     @Test
     fun albumBackButtonReturnsToAlbumList() {
         val a = open()
+        injectPhotos(a, listOf(photo(1, "IMG_0001.jpg", "카메라", 1_000L)))
         a.findViewById<TextView>(R.id.tab1).performClick()
         val grid = a.findViewById<LinearLayout>(R.id.albumGrid)!!
         ((grid.getChildAt(0) as LinearLayout).getChildAt(0) as FrameLayout).performClick()
         assertNotNull(a.findViewById<View>(R.id.albumBack))
-        a.findViewById<TextView>(R.id.albumBack).performClick()
+        a.findViewById<ImageView>(R.id.albumBack).performClick()
         assertNull(a.findViewById<View>(R.id.albumBack))
         assertNotNull(a.findViewById<View>(R.id.albumGrid))
     }
@@ -252,7 +280,7 @@ class AlbumAndBackUiTest {
     fun homeBackTwiceExitsApp() {
         val a = open()
         a.onBackPressedDispatcher.onBackPressed()
-        assertEquals("한 번 더 누르면 앱이 종료됩니다", ShadowToast.getTextOfLatestToast())
+        assertEquals("한 번 더 누르면 앱이 종료됩니다", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
         assertFalse("한 번만 눌러서는 끝나지 않습니다", a.isFinishing)
 
         a.onBackPressedDispatcher.onBackPressed()
@@ -321,7 +349,7 @@ class AlbumAndBackUiTest {
         a.findViewById<TextView>(R.id.tab2).performClick()
         val home = textsIn(content(a))
         assertTrue("정리 홈: $home", home.contains("내 사진 현황"))
-        val shotButton = findButton(content(a), "스크린샷 보기")
+        val shotButton = findText(content(a), "스크린샷 보기")
         assertNotNull("스크린샷 보기 버튼", shotButton)
         shotButton!!.performClick()
         assertTrue(
@@ -348,11 +376,11 @@ class AlbumAndBackUiTest {
         assertTrue("크게 보기가 닫혀야 합니다", activity.isFinishing)
     }
 
-    private fun findButton(root: View, label: String): TextView? {
+    private fun findText(root: View, label: String): TextView? {
         if (root is TextView && root.visibility == View.VISIBLE && root.text.toString() == label) return root
         if (root is ViewGroup) {
             for (i in 0 until root.childCount) {
-                findButton(root.getChildAt(i), label)?.let { return it }
+                findText(root.getChildAt(i), label)?.let { return it }
             }
         }
         return null
