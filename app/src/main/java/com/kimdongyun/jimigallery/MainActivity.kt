@@ -73,10 +73,16 @@ class MainActivity : Activity() {
     private var adapter: GalleryListAdapter? = null
     private var busy = false
 
-    private var pendingDelete: List<PhotoInfo> = emptyList()
     private var pendingDeleteMsg = ""
-    private var pendingPost: (() -> Unit)? = null
     private var resultPhotos: List<PhotoInfo> = emptyList()
+
+    // 삭제 확인창은 한 번에 800장까지만 받는다 — 많은 양은 나눠 차례로 띄운다.
+    private var deleteQueue: List<PhotoInfo> = emptyList()
+    private var deleteQueueFromPending = false
+    private var deleteQueueDeleted = 0
+
+    /** 지금 화면에 그려진 상태. 상태가 바뀌면 버튼까지 다시 그린다. */
+    private var lastJimiStatus: UploadStatus = UploadStatus.IDLE
 
     // 지미 진행 상황(지미 탭)
     private lateinit var jobStore: JimiJobStore
@@ -85,10 +91,9 @@ class MainActivity : Activity() {
     private var jimiStateText: TextView? = null
     private var jimiNoteText: TextView? = null
     private var checkingJimi = false
-    private var applyDialog: AlertDialog? = null
     private val pollHandler = Handler(Looper.getMainLooper())
     private val uploadListener: () -> Unit = {
-        runOnUiThread { updateJimiViews(jobStore.load()) }
+        runOnUiThread { if (currentTab == TAB_JIMI) syncJimiViews() }
     }
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -97,7 +102,7 @@ class MainActivity : Activity() {
             if (job.status == UploadStatus.WAITING_JIMI && !busy) {
                 checkJimiProgress(silent = true, showSpinner = false)
             } else {
-                updateJimiViews(job)
+                syncJimiViews()
             }
             pollHandler.postDelayed(this, JIMI_POLL_MS)
         }
@@ -166,13 +171,24 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // 백그라운드 업로드가 시스템에 의해 중단됐으면 그 사실을 상태에 남긴다(이어서 업로드 가능).
+        // 백그라운드 작업이 시스템에 의해 중단됐으면 그 사실을 상태에 남긴다(이어서 하기 가능).
         val job = jobStore.load()
         if (job.status == UploadStatus.UPLOADING && !JimiUploadService.running) {
             jobStore.save(
                 job.copy(
                     status = UploadStatus.FAILED,
                     error = "작업이 중단되었습니다. '이어서 업로드'를 누르면 ${job.done}장 다음부터 계속합니다.",
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        if (job.status == UploadStatus.APPLYING && !JimiApplyService.running) {
+            jobStore.save(
+                job.copy(
+                    status = UploadStatus.FAILED,
+                    op = JimiJob.OP_APPLY,
+                    currentFolder = "",
+                    error = "복사가 중단되었습니다. 'SD 카드에 적용'을 다시 누르면 이미 복사된 사진은 건너뛰고 나머지를 이어서 복사합니다.",
                     updatedAt = System.currentTimeMillis()
                 )
             )
@@ -194,7 +210,6 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         pollHandler.removeCallbacks(pollRunnable)
-        applyDialog?.dismiss()
         thumbs.clear()
     }
 
@@ -220,7 +235,7 @@ class MainActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- data
-    private fun refreshPhotos() {
+    private fun refreshPhotos(extra: String? = null) {
         status("사진 목록을 읽는 중…")
         Thread {
             val list = repo.loadAll()
@@ -231,11 +246,10 @@ class MainActivity : Activity() {
                 rebuildScreen()
                 val base = if (list.isEmpty()) "사진이 없습니다. 사진 권한을 확인해 주세요."
                 else "사진 ${list.size}장 · ${TextUtil.formatBytes(list.sumOf { it.size })}"
-                status(
-                    if (access == PhotoAccess.PARTIAL_SELECTED)
-                        "$base\n${UploadProgress.partialAccessNote()}"
-                    else base
-                )
+                val notice = if (access == PhotoAccess.PARTIAL_SELECTED)
+                    UploadProgress.partialAccessNote()
+                else null
+                status(listOfNotNull(base, notice, extra).joinToString("\n"))
             }
         }.start()
     }
@@ -617,7 +631,20 @@ class MainActivity : Activity() {
         content.addView(scroll, matchParent())
 
         val job = jobStore.load()
+        lastJimiStatus = job.status
         box.addView(progressCard(job))
+
+        // 복사가 백그라운드에서 끝나고 지울 원본이 남아 있으면, 앱을 다시 열었을 때 바로 보이게 한다.
+        val pendingIds = jobStore.pendingDeleteIds()
+        if (pendingIds.isNotEmpty()) {
+            box.addView(card(
+                "원본 정리 — SD 카드 복사 완료",
+                "SD 카드로 정리가 끝난 사진의 폰·옛 폴더 원본 ${pendingIds.size}장을 지울 수 있습니다.\n" +
+                    "확인창에서 '허용'을 누르면 지웁니다. 한 번에 800장씩 나눠 확인하고, " +
+                    "이미 지운 사진은 빼고 진행합니다.",
+                listOf("원본 정리 (삭제 확인창) (${pendingIds.size}장)" to { startPendingDelete() })
+            ))
+        }
 
         val tokenSet = prefs.apiToken.isNotBlank()
         box.addView(card(
@@ -669,8 +696,10 @@ class MainActivity : Activity() {
             "1) 사진 탭에서 사진을 봅니다.\n" +
                 "2) '지미' 탭 → 지미에게 정리 맡기기 (앱을 나가도 계속됩니다)\n" +
                 "3) 진행률이 100%가 되면 지미가 분류표를 만듭니다. 이 화면에서 자동 확인합니다.\n" +
-                "4) '정리안 도착!' → 미리보기 → 'SD 카드에 적용' → 폴더별로 옮기고, 지울 사진은 확인 후 삭제\n" +
-                "5) '서버 썸네일 지우기'로 마무리",
+                "4) '정리안 도착!' → 미리보기 → 'SD 카드에 적용' → 앱을 나가도 끝까지 정리합니다.\n" +
+                "   SD 카드에 이미 있는 사진은 복사하지 않고 폴더만 옮깁니다.\n" +
+                "5) 'SD 카드 복사 완료' → '원본 정리'로 폰 원본을 지웁니다\n" +
+                "6) '서버 썸네일 지우기'로 마무리",
             emptyList()
         ))
     }
@@ -776,10 +805,14 @@ class MainActivity : Activity() {
             if (job.planTotal > 0) job.planTotal else job.total,
             job.planFolders
         )
+        UploadStatus.APPLYING -> UploadProgress.copyStateLine(job.currentFolder)
         UploadStatus.APPLIED -> job.planSummary.ifBlank {
             UploadProgress.appliedLabel(job.total, job.done, 0)
         }
-        UploadStatus.FAILED -> UploadProgress.failedLabel(job.done, job.total)
+        UploadStatus.FAILED -> when {
+            job.isApplyOp -> "복사 중단 · ${UploadProgress.countPercent(job.done, job.total)}"
+            else -> UploadProgress.failedLabel(job.done, job.total)
+        }
     }
 
     private fun progressButtons(job: JimiJob): List<Pair<String, () -> Unit>> {
@@ -788,24 +821,40 @@ class MainActivity : Activity() {
             UploadStatus.UPLOADING -> {
                 out.add("업로드 취소" to { cancelJimiUpload() })
                 out.add("지금 진행률 새로 읽기" to {
-                    updateJimiViews(jobStore.load())
+                    syncJimiViews()
+                    toast("진행률을 다시 읽었습니다")
+                })
+            }
+            UploadStatus.APPLYING -> {
+                out.add("복사 멈추기" to { cancelApply() })
+                out.add("지금 진행률 새로 읽기" to {
+                    syncJimiViews()
                     toast("진행률을 다시 읽었습니다")
                 })
             }
             UploadStatus.FAILED -> {
-                if (UploadProgress.canResume(job.status, job.done, job.total)) {
-                    out.add("이어서 업로드 (${job.done}장 다음부터)" to { resumeJimiUpload() })
+                if (job.isApplyOp) {
+                    out.add("SD 카드에 적용 다시 (이어서)" to { jimiApplyPlan() })
+                } else {
+                    if (UploadProgress.canResume(job.status, job.done, job.total)) {
+                        out.add("이어서 업로드 (${job.done}장 다음부터)" to { resumeJimiUpload() })
+                    }
+                    out.add("처음부터 다시 보내기" to {
+                        jimiUpload(if (bucketFilter != null || filterIndex != 0) filtered else photos)
+                    })
                 }
-                out.add("처음부터 다시 보내기" to {
-                    jimiUpload(if (bucketFilter != null || filterIndex != 0) filtered else photos)
-                })
             }
             UploadStatus.WAITING_JIMI -> out.add("지미 정리안 지금 확인" to { jimiFetchPlan() })
             UploadStatus.READY -> {
                 out.add("정리안 미리보기" to { jimiPreviewPlan() })
                 out.add("SD 카드에 적용" to { jimiApplyPlan() })
             }
-            UploadStatus.APPLIED -> out.add("정리안 다시 보기" to { jimiPreviewPlan() })
+            UploadStatus.APPLIED -> {
+                if (jobStore.pendingDeleteIds().isNotEmpty()) {
+                    out.add("원본 정리 (삭제 확인창)" to { startPendingDelete() })
+                }
+                out.add("정리안 다시 보기" to { jimiPreviewPlan() })
+            }
             UploadStatus.IDLE -> {}
         }
         return out
@@ -850,6 +899,7 @@ class MainActivity : Activity() {
         UploadStatus.UPLOADING -> Color.parseColor("#1D4ED8")
         UploadStatus.WAITING_JIMI -> Color.parseColor("#B45309")
         UploadStatus.READY -> Color.parseColor("#15803D")
+        UploadStatus.APPLYING -> Color.parseColor("#7C3AED")
         UploadStatus.APPLIED -> Color.parseColor("#0F766E")
         UploadStatus.FAILED -> Color.parseColor("#B91C1C")
         UploadStatus.IDLE -> Color.parseColor("#475569")
@@ -859,6 +909,7 @@ class MainActivity : Activity() {
         UploadStatus.UPLOADING -> Color.parseColor("#DBEAFE")
         UploadStatus.WAITING_JIMI -> Color.parseColor("#FEF3C7")
         UploadStatus.READY -> Color.parseColor("#DCFCE7")
+        UploadStatus.APPLYING -> Color.parseColor("#EDE9FE")
         UploadStatus.APPLIED -> Color.parseColor("#CCFBF1")
         UploadStatus.FAILED -> Color.parseColor("#FEE2E2")
         UploadStatus.IDLE -> Color.parseColor("#E2E8F0")
@@ -873,6 +924,27 @@ class MainActivity : Activity() {
         jimiCountText?.text = UploadProgress.countPercent(job.done, job.total)
         jimiStateText?.text = jimiStateLine(job)
         jimiNoteText?.text = UploadProgress.statusNote(job.status, job.updatedAt, job.error)
+    }
+
+    /**
+     * 저장된 진행 상태를 화면에 반영한다.
+     * 상태가 바뀌었으면(예: 복사 중 → 적용 완료) 버튼·카드까지 다시 그린다.
+     */
+    private fun syncJimiViews() {
+        val job = jobStore.load()
+        if (job.status != lastJimiStatus) {
+            val before = lastJimiStatus
+            lastJimiStatus = job.status
+            showJimiScreen()
+            if (before == UploadStatus.APPLYING && job.status == UploadStatus.APPLIED) {
+                toast(
+                    if (jobStore.pendingDeleteIds().isEmpty()) "SD 카드 복사 완료!"
+                    else "SD 카드 복사 완료! '원본 정리'를 눌러 주세요."
+                )
+            }
+        } else {
+            updateJimiViews(job)
+        }
     }
 
     private fun startJimiPolling() {
@@ -901,6 +973,7 @@ class MainActivity : Activity() {
         jobStore.save(
             prev.copy(
                 status = UploadStatus.UPLOADING,
+                op = JimiJob.OP_UPLOAD,
                 total = list.size,
                 done = 0,
                 failed = 0,
@@ -1102,6 +1175,12 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /**
+     * 'SD 카드에 적용'.
+     * 정리를 실제로 하는 일은 [JimiApplyService](포그라운드 서비스)가 맡는다.
+     * 앱을 나가거나 화면을 꺼도 끝까지 진행되고, 진행률은 상단 알림과 '지미' 탭 진행 카드에 보인다.
+     * 같은 SD 카드 안에 있는 사진은 복사하지 않고 폴더만 옮긴다.
+     */
     private fun jimiApplyPlan() {
         val raw = prefs.lastPlanJson
         val tree = prefs.treeUri
@@ -1114,133 +1193,81 @@ class MainActivity : Activity() {
             chooseSdFolder()
             return
         }
+        if (!ensureWritable(tree)) return
         val plan = runCatching { PlanParser.parse(raw) }.getOrNull()
         if (plan == null || plan.items.isEmpty()) {
             toast("정리안이 비어 있습니다")
             return
         }
-        if (busy) {
-            toast("지금 다른 작업 중입니다. 잠시만 기다려 주세요.")
+        if (JimiApplyService.running) {
+            toast("이미 SD 카드로 정리하는 중입니다. 위 진행률을 봐 주세요.")
             return
         }
-        val byId = photos.associateBy { it.id.toString() }
-        val treeUri = Uri.parse(tree)
-        val sid = prefs.sessionId ?: jobStore.load().sessionId
-        val total = plan.items.size
-        busy = true
+        if (JimiUploadService.running) {
+            toast("지미에게 보내는 중입니다. 끝난 뒤 다시 눌러 주세요.")
+            return
+        }
+        askNotificationPermissionIfNeeded()
 
-        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = 0
-            progressTintList = ColorStateList.valueOf(Color.parseColor("#2563EB"))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
-        }
-        val countText = TextView(this).apply {
-            text = UploadProgress.copyLabel(0, total)
-            textSize = 22f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#0B1220"))
-            setPadding(0, dp(10), 0, dp(2))
-        }
-        val nowText = TextView(this).apply {
-            text = "폴더를 만드는 중…"
-            textSize = 16f
-            setTextColor(Color.parseColor("#334155"))
-        }
-        val hint = TextView(this).apply {
-            text = "복사가 끝난 사진만 확인 후 지웁니다. 원본은 지금 지우지 않습니다."
-            textSize = 14f
-            setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, dp(8), 0, 0)
-        }
-        val view = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(8))
-            addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18)))
-            addView(countText)
-            addView(nowText)
-            addView(hint)
-        }
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("SD 카드에 적용 중")
-            .setView(view)
-            .setCancelable(false)
-            .create()
-        applyDialog = dlg
-        dlg.show()
-
-        Thread {
-            val store = SdCardStore(applicationContext, treeUri)
-            val toDelete = ArrayList<PhotoInfo>()
-            var moved = 0
-            var failed = 0
-            var lastFolder = ""
-            for ((i, item) in plan.items.withIndex()) {
-                val p = byId[item.photoId]
-                if (p == null) {
-                    failed++
-                    continue
-                }
-                when (item.action) {
-                    "move", "drive" -> {
-                        val folder = item.folder.ifBlank { "일상" }
-                        lastFolder = folder
-                        if (store.copyPhoto(p, folder) != null) {
-                            moved++
-                            toDelete.add(p)
-                        } else {
-                            failed++
-                        }
-                    }
-                    "delete" -> toDelete.add(p)
-                    else -> { /* keep */ }
-                }
-                val done = i + 1
-                if (done % 2 == 0 || done == total) {
-                    runOnUiThread {
-                        bar.progress = UploadProgress.percent(done, total)
-                        countText.text = UploadProgress.copyLabel(done, total)
-                        nowText.text = "지금: ${lastFolder.ifBlank { item.action }}"
-                    }
-                }
-            }
-            pendingDelete = toDelete
-            pendingDeleteMsg = "SD 카드로 ${moved}장 옮김 · 원본 ${toDelete.size}장 정리" +
-                if (failed > 0) " · ${failed}장 건너뜀" else ""
-            pendingPost = {
-                if (sid != null) {
-                    runTask("지미에게 결과 알리는 중…", onDone = { showJimiScreen() }) {
-                        JimiClient(prefs.serverUrl, prefs.apiToken).complete(sid, moved)
-                        "정리를 마쳤습니다. 지미에게 결과를 알렸습니다."
-                    }
-                }
-            }
-            val msg = pendingDeleteMsg
-            runOnUiThread {
-                busy = false
-                applyDialog?.dismiss()
-                applyDialog = null
-                val job = jobStore.load()
-                jobStore.save(
-                    job.copy(
-                        status = UploadStatus.APPLIED,
-                        done = moved,
-                        planSummary = msg,
-                        updatedAt = System.currentTimeMillis()
-                    )
+        // 서비스를 띄우기 전에 상태를 적어 둔다 — 서비스가 뜨지 못해도 화면에 실패로 남는다.
+        val prev = jobStore.load()
+        jobStore.save(
+            prev.copy(
+                status = UploadStatus.APPLYING,
+                op = JimiJob.OP_APPLY,
+                sessionId = prefs.sessionId ?: prev.sessionId,
+                total = plan.items.size,
+                done = 0,
+                failed = 0,
+                error = null,
+                currentFolder = "",
+                planTotal = plan.items.size,
+                planFolders = plan.countByFolder().size,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        try {
+            JimiApplyService.start(this)
+        } catch (e: Exception) {
+            jobStore.save(
+                jobStore.load().copy(
+                    status = UploadStatus.FAILED,
+                    op = JimiJob.OP_APPLY,
+                    error = "SD 카드 정리를 시작하지 못했습니다: ${e.message}",
+                    updatedAt = System.currentTimeMillis()
                 )
-                status(msg)
-                if (pendingDelete.isNotEmpty()) {
-                    deleteWithSystem(pendingDelete, msg)
-                } else {
-                    val post = pendingPost
-                    pendingPost = null
-                    post?.invoke()
-                    showJimiScreen()
-                }
-            }
-        }.start()
+            )
+            toast("정리를 시작하지 못했습니다: ${e.message}")
+            showJimiScreen()
+            return
+        }
+        status("SD 카드로 정리 시작… 화면을 나가도 계속됩니다.")
+        if (currentTab != TAB_JIMI) {
+            currentTab = TAB_JIMI
+            rebuildScreen()
+        } else {
+            showJimiScreen()
+        }
+        startJimiPolling()
     }
+
+    /** 복사·이동을 도중에 멈춘다. 다시 누르면 이미 된 사진은 건너뛰고 이어서 한다. */
+    private fun cancelApply() {
+        val job = jobStore.load()
+        AlertDialog.Builder(this)
+            .setTitle("정리를 멈출까요?")
+            .setMessage(
+                "지금까지 ${job.done} / ${job.total}장을 처리했습니다.\n" +
+                    "다시 'SD 카드에 적용'을 누르면 이미 정리된 사진은 건너뛰고 나머지를 이어서 합니다."
+            )
+            .setPositiveButton("멈추기") { _, _ ->
+                JimiApplyService.cancel(this)
+                toast("정리를 멈춥니다")
+            }
+            .setNegativeButton("계속", null)
+            .show()
+    }
+
     private fun jimiDeleteSession() {
         if (!ensureServerReady()) return
         val sid = prefs.sessionId ?: return
@@ -1379,25 +1406,35 @@ class MainActivity : Activity() {
         }
         if (!ensureWritable(tree)) return
         val treeUri = Uri.parse(tree)
-        runTask("SD 카드로 복사하는 중… (${list.size}장)", onDone = { msg ->
+        var copied = emptyList<PhotoInfo>()
+        runTask("SD 카드로 정리하는 중… (${list.size}장)", onDone = { msg ->
             status(msg)
-            if (pendingDelete.isNotEmpty()) {
-                deleteWithSystem(pendingDelete, msg)
+            if (copied.isNotEmpty()) {
+                deleteWithSystem(copied, msg)
             } else {
                 showPhotosScreen()
             }
         }) {
             val store = SdCardStore(applicationContext, treeUri)
-            val copied = ArrayList<PhotoInfo>()
+            val done = ArrayList<PhotoInfo>()
+            var movedInSd = 0
+            var copiedCount = 0
+            var already = 0
             var fail = 0
             for ((i, p) in list.withIndex()) {
                 val folder = folderFor(p)
-                val res = store.copyPhoto(p, folder)
-                if (res != null) copied.add(p) else fail++
-                postStatus("SD 카드로 복사 중… ${i + 1}/${list.size} — $folder")
+                val res = store.applyPhoto(p, folder)
+                when (res.outcome) {
+                    SdCardStore.Outcome.MOVED_IN_SD -> { movedInSd++; done.add(p) }
+                    SdCardStore.Outcome.COPIED -> { copiedCount++; done.add(p) }
+                    SdCardStore.Outcome.ALREADY_THERE -> { already++; done.add(p) }
+                    SdCardStore.Outcome.FAILED -> fail++
+                }
+                postStatus("SD 카드로 정리하는 중… ${i + 1}/${list.size} — $folder")
             }
-            pendingDelete = copied
-            "SD 카드로 ${copied.size}장 복사 완료" + (if (fail > 0) " · ${fail}장 실패" else "")
+            copied = done
+            "SD 카드로 ${done.size}장 정리 완료 (바로 옮김 ${movedInSd} · 복사 ${copiedCount} · 이미 있음 ${already})" +
+                (if (fail > 0) " · ${fail}장 실패" else "")
         }
     }
 
@@ -1432,37 +1469,110 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /**
+     * SD 카드 복사가 확인된 원본을 지운다.
+     * 목록은 복사가 끝난 서비스가 남겨 둔 것이라, 앱을 다시 열었을 때도 이 버튼으로 이어서 정리할 수 있다.
+     * 이미 지워진 사진은 빼고 진행한다.
+     */
+    private fun startPendingDelete() {
+        val ids = jobStore.pendingDeleteIds()
+        if (ids.isEmpty()) {
+            toast("정리할 원본이 없습니다")
+            return
+        }
+        if (busy) {
+            toast("지금 다른 작업 중입니다. 잠시만 기다려 주세요.")
+            return
+        }
+        status("지울 원본을 확인하는 중…")
+        Thread {
+            val alive = repo.loadByIds(ids)
+            runOnUiThread {
+                if (alive.isEmpty()) {
+                    jobStore.clearPendingDelete()
+                    status("이미 정리되어 지울 원본이 없습니다")
+                    rebuildScreen()
+                    return@runOnUiThread
+                }
+                deleteQueue = alive
+                deleteQueueDeleted = 0
+                deleteQueueFromPending = true
+                pendingDeleteMsg = "원본 정리"
+                status("${alive.size}장을 지웁니다. 확인창에서 '허용'을 눌러 주세요.")
+                nextDeleteBatch()
+            }
+        }.start()
+    }
+
+    /**
+     * 시스템 삭제 확인창을 띄운다.
+     * 한 번에 [MAX_DELETE_BATCH]장까지만 받는 API 라 그보다 많으면 나눠 차례로 띄운다(4,683장 대응).
+     */
     private fun deleteWithSystem(list: List<PhotoInfo>, message: String) {
         if (list.isEmpty()) return
-        if (list.size > MAX_DELETE_BATCH) {
-            toast("한 번에 ${MAX_DELETE_BATCH}장까지 지울 수 있습니다")
+        deleteQueue = list
+        deleteQueueDeleted = 0
+        deleteQueueFromPending = false
+        pendingDeleteMsg = message
+        nextDeleteBatch()
+    }
+
+    private fun nextDeleteBatch() {
+        val batch = deleteQueue.take(MAX_DELETE_BATCH)
+        if (batch.isEmpty()) {
+            finishDeleteFlow()
             return
         }
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 val uris = ArrayList<Uri>()
-                for (p in list) uris.add(Uri.parse(p.uriString))
+                for (p in batch) uris.add(Uri.parse(p.uriString))
                 val pi = MediaStore.createDeleteRequest(contentResolver, uris)
-                pendingDeleteMsg = message
                 startIntentSenderForResult(pi.intentSender, REQ_DELETE, null, 0, 0, 0)
                 return
             } catch (e: Exception) {
                 status("삭제 확인 창을 열지 못했습니다: ${e.message}")
             }
         }
-        runTask("지우는 중…", onDone = {
-            val post = pendingPost
-            pendingPost = null
-            post?.invoke()
-            refreshPhotos()
-        }) {
+        // Android 10 이하: 확인창 없이 바로 지운다.
+        val all = deleteQueue
+        runTask("지우는 중…", onDone = { finishDeleteFlow() }) {
             var n = 0
-            for (p in list) {
+            for (p in all) {
                 val ok = runCatching { contentResolver.delete(Uri.parse(p.uriString), null, null) }.getOrDefault(0)
                 if (ok > 0) n++
             }
-            "$message — ${n}장 완료"
+            deleteQueueDeleted = n
+            deleteQueue = emptyList()
+            if (deleteQueueFromPending) jobStore.removePendingDeleteIds(all.map { it.id })
+            "$pendingDeleteMsg — ${n}장 완료"
         }
+    }
+
+    /** 확인창 한 묶음을 마쳤을 때. 남은 묶음이 있으면 이어서 띄운다. */
+    private fun onDeleteBatchApproved() {
+        val batch = deleteQueue.take(MAX_DELETE_BATCH)
+        deleteQueue = deleteQueue.drop(batch.size)
+        deleteQueueDeleted += batch.size
+        if (deleteQueueFromPending) jobStore.removePendingDeleteIds(batch.map { it.id })
+        if (deleteQueue.isNotEmpty()) {
+            status("${deleteQueueDeleted}장 지움 · 남은 ${deleteQueue.size}장 확인 중…")
+            nextDeleteBatch()
+            return
+        }
+        finishDeleteFlow()
+    }
+
+    private fun finishDeleteFlow() {
+        val fromPending = deleteQueueFromPending
+        if (fromPending) jobStore.clearPendingDelete()
+        val msg = if (deleteQueueDeleted > 0) "$pendingDeleteMsg — ${deleteQueueDeleted}장 완료"
+        else pendingDeleteMsg
+        deleteQueue = emptyList()
+        deleteQueueFromPending = false
+        status(msg)
+        refreshPhotos(extra = msg)
+        if (fromPending) showJimiScreen()
     }
 
     // ---------------------------------------------------------------- 공통
@@ -1676,17 +1786,12 @@ class MainActivity : Activity() {
             }
             REQ_DELETE -> {
                 if (resultCode == RESULT_OK) {
-                    status(pendingDeleteMsg + " — 삭제 완료")
-                    val post = pendingPost
-                    pendingPost = null
-                    post?.invoke()
-                    if (post == null) showPhotosScreen()
+                    onDeleteBatchApproved()
                 } else {
-                    status("삭제를 취소했습니다. (SD 카드로 복사한 사진은 그대로 있습니다)")
-                    pendingPost = null
+                    status("삭제를 취소했습니다. (SD 카드로 정리한 사진은 그대로 있고, 남은 원본은 나중에 '원본 정리'로 정리할 수 있습니다)")
+                    deleteQueue = emptyList()
+                    refreshPhotos()
                 }
-                pendingDelete = emptyList()
-                refreshPhotos()
             }
             REQ_PHOTO -> refreshPhotos()
         }

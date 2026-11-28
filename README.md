@@ -2,7 +2,7 @@
 
 김동윤 님의 폰 사진을 **날짜별·폴더별로 보고, SD 카드로 정리하고, 지미에게 분류를 맡기는** 안드로이드 앱입니다.
 
-- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.2.apk` (v1.0.0·v1.0.1 과 같은 키로 서명 → 덮어쓰기 업데이트)
+- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.3.apk` (v1.0.0~v1.0.2 와 같은 키로 서명 → 덮어쓰기 업데이트)
 - 서울 서버 API: `https://3-36-0-31.sslip.io/gallery` (health: `/gallery/health`)
 
 ## 핵심 원칙
@@ -35,8 +35,20 @@
 ## SD 카드 정리 방식
 
 1. 설정 → **SD 카드 폴더 고르기** (SAF `ACTION_OPEN_DOCUMENT_TREE`)로 폴더를 한 번 지정합니다.
-2. 앱이 그 아래 `가족`, `부동산·토지`, `세방·업무`, `영수증·계약서`, `차량·버스`, `일상`, `스크린샷` 폴더를 만들고 사진을 복사합니다.
-3. 복사가 끝난 원본만 Android 의 `MediaStore.createDeleteRequest` 확인 창을 거쳐 삭제합니다(사용자가 취소하면 원본 유지).
+2. 앱이 그 아래 `가족`, `부동산·토지`, `세방·업무`, `영수증·계약서`, `차량·버스`, `일상`, `스크린샷` 폴더를 만들고 사진을 정리합니다.
+   - **지정한 폴더 안(SD 카드)에 이미 있는 원본은 `DocumentsContract.moveDocument` 로 복사 없이 폴더만 옮깁니다.**
+   - 다른 저장소(폰 내부)의 사진은 복사하고, 대상 폴더에 같은 이름·크기의 파일이 이미 있으면 건너뜁니다.
+3. 정리가 끝난 원본만 Android 의 `MediaStore.createDeleteRequest` 확인 창을 거쳐 삭제합니다(사용자가 취소하면 원본 유지).
+
+## SD 카드 적용 백그라운드화 (v1.0.3)
+
+- `SD 카드에 적용`은 `JimiApplyService`(포그라운드 서비스, `foregroundServiceType="dataSync"`)에서 돈다.
+  화면을 나가거나 꺼도 끝까지 진행되고, 알림창에 `12 / 4,683장 복사 중 · 0% · 지금: 폴더` 가 표시된다(알림에서 멈추기 가능).
+- 진행 상태(복사한 장수·현재 폴더)는 `JimiJobStore`(SharedPreferences `jimi_gallery`, 키 `job_op`/`job_current_folder`)에 남는다.
+- 중단 후 다시 적용하면 이미 정리된 사진은 건너뛰고 나머지만 이어서 한다(중복 사본을 만들지 않는다).
+- 복사가 끝나면 지울 원본 ID 를 `apply_pending_delete` 에 저장하고
+  `SD 카드 복사 완료! 앱을 열어 원본 정리를 마무리해 주세요` 알림을 띄운다. 앱의 `지미` 탭에서 800장씩 확인창을 띄워 정리한다.
+- 서버 `complete()` 보고는 서비스가 끝나는 시점에 한 번 수행한다.
 
 ## 서버 API (요약)
 
@@ -64,7 +76,7 @@ printf 'storeFile=keystore/jimi-gallery.p12\nstorePassword=...\nkeyAlias=jimigal
 gradle :app:testReleaseUnitTest :app:assembleRelease
 ```
 
-GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.2`)까지 자동으로 합니다.
+GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.3`)까지 자동으로 합니다.
 
 > 이 개발 환경처럼 Maven 다운로드가 막힌 곳에서 로컬 빌드할 때는 SDK 의 aapt2 를 지정합니다:
 > `gradle :app:assembleRelease --offline -Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/34.0.0/aapt2`
@@ -87,6 +99,7 @@ app/src/main/java/com/kimdongyun/jimigallery/
   SdCardStore      SAF 폴더 생성·복사
   JimiClient       서울 서버 API
   JimiUploadService 백그라운드 업로드(포그라운드 알림·진행률)
+  JimiApplyService 백그라운드 SD 카드 정리(포그라운드 알림·진행률·원본 정리 대기열)
   JimiJobStore     업로드 진행 상태 영속 저장(SharedPreferences)
   ThumbnailBuilder 썸네일 생성(640px/JPEG 70, ImageDecoder 폴백)
 ```

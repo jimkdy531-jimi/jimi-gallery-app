@@ -7,7 +7,7 @@
 # out/ 결과물을 쓴다. 어느 쪽이든 릴리스 키(CN=Kim Dongyun)로 서명된 APK 만 올린다.
 set -euo pipefail
 
-VERSION="1.0.2"
+VERSION="1.0.3"
 TAG="v${VERSION}"
 APK_NAME="Jimi-Gallery-v${VERSION}.apk"
 SIGNED="release/${APK_NAME}"

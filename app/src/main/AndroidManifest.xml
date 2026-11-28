@@ -48,5 +48,12 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 'SD 카드에 적용'(정리안대로 이동·복사)도 포그라운드 서비스에서 돈다. 화면을 꺼도 끝까지 진행된다. -->
+        <service
+            android:name=".JimiApplyService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

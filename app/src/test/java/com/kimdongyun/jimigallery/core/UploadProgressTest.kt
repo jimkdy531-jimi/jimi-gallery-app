@@ -30,6 +30,53 @@ class UploadProgressTest {
     fun uploadAndCopyLabels() {
         assertEquals("24 / 120장 업로드 중 · 20%", UploadProgress.uploadLabel(24, 120))
         assertEquals("12 / 120장 복사 중 · 10%", UploadProgress.copyLabel(12, 120))
+        assertEquals(
+            "12 / 4683장 복사 중 · 0%",
+            UploadProgress.copyLabel(12, 4683)
+        )
+    }
+
+    @Test
+    fun copyingLabelShowsCurrentFolder() {
+        assertEquals(
+            "12 / 4683장 복사 중 · 0% · 지금: 01 가족·생활 2016-2017",
+            UploadProgress.copyingLabel(12, 4683, "01 가족·생활 2016-2017")
+        )
+        assertEquals(
+            "12 / 4683장 복사 중 · 0%",
+            UploadProgress.copyingLabel(12, 4683, "")
+        )
+        assertEquals("SD 카드로 복사 중 · 지금: 가족", UploadProgress.copyStateLine("가족"))
+        assertTrue(UploadProgress.copyStateLine("").contains("폴더를 준비하는 중"))
+    }
+
+    @Test
+    fun applySummaryCountsInSdMoveAndCopy() {
+        val stats = UploadProgress.ApplyStats(
+            total = 4683,
+            movedInSd = 4600,
+            copied = 20,
+            alreadyThere = 60,
+            failed = 3,
+            cleaned = 2,
+            toDelete = 4680
+        )
+        assertEquals(4680, stats.onSd)
+        val text = UploadProgress.applySummary(stats)
+        assertTrue(text, text.startsWith("SD 카드 복사 완료 · 4680장 SD 카드에 정리됨"))
+        assertTrue(text, text.contains("바로 옮김 4600장"))
+        assertTrue(text, text.contains("복사 20장"))
+        assertTrue(text, text.contains("중복 사본 2개 정리"))
+        assertTrue(text, text.contains("실패 3장"))
+        assertTrue(text, text.contains("원본 4680장 정리 대기"))
+    }
+
+    @Test
+    fun applySummaryWithoutLeftoversSaysNothingToDelete() {
+        val text = UploadProgress.applySummary(
+            UploadProgress.ApplyStats(total = 10, movedInSd = 10)
+        )
+        assertEquals("SD 카드 복사 완료 · 10장 SD 카드에 정리됨\n바로 옮김 10장", text)
     }
 
     @Test
@@ -69,6 +116,7 @@ class UploadProgressTest {
         assertEquals(UploadStatus.IDLE, UploadStatus.fromName(null))
         assertEquals(UploadStatus.IDLE, UploadStatus.fromName("모르는값"))
         assertEquals("업로드 중", UploadStatus.UPLOADING.label)
+        assertEquals("복사 중", UploadStatus.APPLYING.label)
     }
 
     @Test

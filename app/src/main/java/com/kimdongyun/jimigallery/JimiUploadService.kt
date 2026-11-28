@@ -402,7 +402,8 @@ class JimiUploadService : Service() {
 
 /**
  * 서비스(백그라운드 스레드)와 화면 사이의 진행률 알림 통로.
- * 화면이 살아 있으면 배치가 끝날 때마다 진행 바만 다시 그린다.
+ * 업로드([JimiUploadService])와 SD 카드 정리([JimiApplyService])가 같이 쓴다.
+ * 화면이 살아 있으면 진행 바를 다시 그린다.
  */
 object JimiUploadBus {
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
