@@ -43,6 +43,29 @@ class VideoPlayerView(context: Context) : FrameLayout(context) {
     private var controlsVisible = true
     private var released = false
 
+    /** 좌우로 밀면 이전(-1)/다음(1) 사진으로. */
+    var onSwipe: ((Float) -> Unit)? = null
+
+    private val gesture = android.view.GestureDetector(context, object : android.view.GestureDetector.SimpleOnGestureListener() {
+        override fun onFling(e1: android.view.MotionEvent?, e2: android.view.MotionEvent, vx: Float, vy: Float): Boolean {
+            if (e1 == null) return false
+            val dx = e2.x - e1.x
+            val dy = e2.y - e1.y
+            if (kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.3f &&
+                kotlin.math.abs(dx) > context.dp(60) && kotlin.math.abs(vx) > 300
+            ) {
+                onSwipe?.invoke(if (dx < 0) -1f else 1f)
+                return true
+            }
+            return false
+        }
+
+        override fun onSingleTapConfirmed(e: android.view.MotionEvent): Boolean {
+            setControlsVisible(!controlsVisible)
+            return true
+        }
+    })
+
     private val ticker = object : Runnable {
         override fun run() {
             val p = player ?: return
@@ -147,8 +170,11 @@ class VideoPlayerView(context: Context) : FrameLayout(context) {
             }
         })
 
-        setOnClickListener { setControlsVisible(!controlsVisible) }
-        surface.setOnClickListener { setControlsVisible(!controlsVisible) }
+        // 영상 화면을 탭하면 조작 막대를 켜고 끄고, 좌우로 밀면 이전/다음 사진으로 간다.
+        surface.setOnTouchListener { _, ev ->
+            gesture.onTouchEvent(ev)
+            true
+        }
     }
 
     fun open(uri: Uri, mime: String?) {

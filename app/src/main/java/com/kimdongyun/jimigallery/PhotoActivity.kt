@@ -170,6 +170,13 @@ class PhotoActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
             visibility = View.GONE
+            onSwipe = { dir ->
+                if (dir < 0f) {
+                    if (index < list.size - 1) goTo(index + 1) else toast("마지막 사진입니다")
+                } else {
+                    if (index > 0) goTo(index - 1) else toast("첫 사진입니다")
+                }
+            }
         }
         pagerBox.addView(video)
         root.addView(pagerBox)
