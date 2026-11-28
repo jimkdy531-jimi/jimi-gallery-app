@@ -373,7 +373,7 @@ class MainActivity : ComponentActivity() {
         Thread {
             val images = repo.loadAll()
             val vids = if (repo.hasVideoAccess()) {
-                runCatching { repo.loadMedia().filter { it.isVideo } }.getOrDefault(emptyList())
+                runCatching { repo.loadVideos() }.getOrDefault(emptyList())
             } else emptyList()
             val access = repo.accessState()
             runOnUiThread {

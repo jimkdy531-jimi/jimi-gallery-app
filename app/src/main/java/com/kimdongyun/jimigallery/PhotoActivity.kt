@@ -526,7 +526,7 @@ class PhotoActivity : ComponentActivity() {
         video.pause()
         val sheet = SlideUpSheet(this)
         sheet.title("사진 정리")
-            .subtitle("${p.name}\nAndroid 10 이상에서 폴더·이름을 바꿀 수 있습니다. 확인창이 나오면 '허용'을 눌러 주세요.")
+            .subtitle("${p.name}\nAndroid 11 이상에서 폴더·이름을 바꿀 수 있습니다. 확인창이 나오면 '허용'을 눌러 주세요.")
             .row(R.drawable.ic_folder, "폴더로 옮기기", p.relPath.ifBlank { p.bucket }) { chooseFolder(p) }
             .row(R.drawable.ic_edit, "이름 바꾸기", p.name) { renamePhoto(p) }
             .row(R.drawable.ic_trash, "휴지통으로", "30일 동안 복원할 수 있습니다", Palette.DANGER) { trashCurrent() }
@@ -538,7 +538,7 @@ class PhotoActivity : ComponentActivity() {
             toast("폴더 이동은 Android 10 이상에서 됩니다")
             return
         }
-        val folders = repo.loadAll().map { it.relPath }.filter { it.isNotBlank() }.distinct().sorted()
+        val folders = repo.loadMedia().map { it.relPath }.filter { it.isNotBlank() }.distinct().sorted()
         val labels = folders.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("어디로 옮길까요?")

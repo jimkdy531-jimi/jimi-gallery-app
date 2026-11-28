@@ -74,7 +74,7 @@ class PhotoRepository(private val ctx: Context) {
     fun loadMedia(): List<PhotoInfo> {
         val images = queryImages(null, null)
         val videos = try {
-            queryVideos()
+            loadVideos()
         } catch (e: SecurityException) {
             emptyList()
         } catch (e: Exception) {
@@ -171,6 +171,9 @@ class PhotoRepository(private val ctx: Context) {
         }
         return out
     }
+
+    /** 동영상만 읽는다(사진은 [loadAll]). */
+    fun loadVideos(): List<PhotoInfo> = queryVideos()
 
     private fun queryVideos(): List<PhotoInfo> {
         val cols = mutableListOf(
