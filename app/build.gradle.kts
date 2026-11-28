@@ -63,7 +63,18 @@ android {
         jvmTarget = "17"
     }
     testOptions {
-        unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // user.home 이 비정상인 환경에서도 Robolectric 캐시를 만들 수 있게 한다.
+            it.systemProperty("user.home", it.project.layout.buildDirectory.asFile.get().absolutePath)
+            val jarDir = System.getenv("ROBOLECTRIC_JAR_DIR")
+            if (!jarDir.isNullOrBlank()) {
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty("robolectric.dependency.dir", jarDir)
+            } else {
+                it.filter { excludeTestsMatching("*UiSmokeTest") }
+            }
+        }
     }
     packaging {
         resources.excludes += setOf("META-INF/*.kotlin_module")
@@ -72,4 +83,7 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.11.1")
+    testImplementation("androidx.test:core:1.5.0")
 }
