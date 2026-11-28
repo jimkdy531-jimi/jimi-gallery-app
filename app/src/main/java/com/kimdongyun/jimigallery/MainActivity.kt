@@ -210,7 +210,7 @@ class MainActivity : Activity() {
     }
 
     private fun hasPhotoPermission(): Boolean =
-        checkSelfPermission(requiredPermissions()[0]) == PackageManager.PERMISSION_GRANTED
+        repo.accessState() != PhotoAccess.NONE
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -224,13 +224,17 @@ class MainActivity : Activity() {
         status("사진 목록을 읽는 중…")
         Thread {
             val list = repo.loadAll()
+            val access = repo.accessState()
             runOnUiThread {
                 photos = list
                 applyFilter()
                 rebuildScreen()
+                val base = if (list.isEmpty()) "사진이 없습니다. 사진 권한을 확인해 주세요."
+                else "사진 ${list.size}장 · ${TextUtil.formatBytes(list.sumOf { it.size })}"
                 status(
-                    if (list.isEmpty()) "사진이 없습니다. 사진 권한을 확인해 주세요."
-                    else "사진 ${list.size}장 · ${TextUtil.formatBytes(list.sumOf { it.size })}"
+                    if (access == PhotoAccess.PARTIAL_SELECTED)
+                        "$base\n${UploadProgress.partialAccessNote()}"
+                    else base
                 )
             }
         }.start()
@@ -1013,6 +1017,19 @@ class MainActivity : Activity() {
                 val count = info?.photoCount ?: job.total
                 if (info == null) {
                     msg = "세션을 찾지 못했습니다. 서버 썸네일을 지웠거나 서버 주소가 다를 수 있습니다."
+                } else if (info.photoCount <= 0 && !info.planReady &&
+                    job.status != UploadStatus.APPLIED && job.status != UploadStatus.READY
+                ) {
+                    // 서버에 한 장도 없다면 '분류 대기'로 보이면 안 된다(0장 완료 오표시 방지).
+                    updated = job.copy(
+                        status = UploadStatus.FAILED,
+                        done = 0,
+                        serverCount = 0,
+                        error = "서버에 올라간 사진이 0장입니다. 사진 접근 권한을 확인하고 '처음부터 다시 보내기'를 눌러 주세요.",
+                        lastCheckAt = now,
+                        updatedAt = now
+                    )
+                    msg = "서버에 사진이 0장입니다 — 다시 보내 주세요"
                 } else if (info.planReady) {
                     val res = client.fetchPlan(sid)
                     if (res == null) {
@@ -1611,13 +1628,18 @@ class MainActivity : Activity() {
 
     private fun showPermissionCard() {
         content.removeAllViews()
+        val partial = repo.accessState() == PhotoAccess.PARTIAL_SELECTED
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(24), dp(24), dp(24), dp(24))
         }
         box.addView(TextView(this).apply {
-            text = "사진을 보려면 권한이 필요합니다.\n'사진 및 동영상' 접근을 허용해 주세요."
+            text = if (partial) {
+                "지금은 고른 사진만 볼 수 있습니다.\n'모든 사진 허용'을 선택하면 전체 사진을 보고 지미에게 보낼 수 있습니다."
+            } else {
+                "사진을 보려면 권한이 필요합니다.\n'사진 및 동영상' 접근을 허용해 주세요."
+            }
             textSize = 19f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#0B1220"))
@@ -1626,7 +1648,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
         lp.topMargin = dp(16)
-        box.addView(button("권한 허용하기") {
+        box.addView(button(if (partial) "모든 사진 허용하기" else "권한 허용하기") {
             requestPermissions(requiredPermissions(), REQ_PERM)
         }, lp)
         content.addView(box, matchParent())

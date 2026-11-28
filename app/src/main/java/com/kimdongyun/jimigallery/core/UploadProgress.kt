@@ -101,7 +101,10 @@ object UploadProgress {
             val base = "앱을 나가거나 화면을 꺼도 계속 진행됩니다."
             listOf(base, updatedSuffix(updatedAt)).filter { it.isNotBlank() }.joinToString(" · ")
         }
-        UploadStatus.WAITING_JIMI -> "지미가 썸네일을 보고 폴더 분류표를 만드는 중입니다. 이 화면에서 자동으로 확인합니다."
+        UploadStatus.WAITING_JIMI -> {
+            val base = "지미가 썸네일을 보고 폴더 분류표를 만드는 중입니다. 이 화면에서 자동으로 확인합니다."
+            if (error.isNullOrBlank()) base else "$base\n※ $error"
+        }
         UploadStatus.READY -> "아래 '지미 정리안'에서 미리보기 → 'SD 카드에 적용'을 누르면 됩니다."
         UploadStatus.APPLIED -> "정리가 끝났습니다. 필요하면 '서버 썸네일 지우기'로 서버 사본을 지울 수 있습니다."
         UploadStatus.FAILED -> error?.takeIf { it.isNotBlank() } ?: "작업이 중단되었습니다. '이어서 업로드'를 눌러 주세요."
@@ -110,4 +113,8 @@ object UploadProgress {
     /** 이어서 할 수 있는 중단 상태인지 */
     fun canResume(status: UploadStatus, done: Int, total: Int): Boolean =
         status == UploadStatus.FAILED && total > 0 && done > 0 && done < total
+
+    /** Android 14+ '일부 사진만 허용' 상태 안내. */
+    fun partialAccessNote(): String =
+        "사진 접근이 '일부 사진만 허용' 상태입니다. 고른 사진만 보입니다. '모든 사진 허용'으로 바꾸면 전체 사진을 볼 수 있습니다."
 }

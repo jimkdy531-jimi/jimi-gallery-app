@@ -2,7 +2,7 @@
 
 김동윤 님의 폰 사진을 **날짜별·폴더별로 보고, SD 카드로 정리하고, 지미에게 분류를 맡기는** 안드로이드 앱입니다.
 
-- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.1.apk` (v1.0.0 과 같은 키로 서명 → 덮어쓰기 업데이트)
+- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.2.apk` (v1.0.0·v1.0.1 과 같은 키로 서명 → 덮어쓰기 업데이트)
 - 서울 서버 API: `https://3-36-0-31.sslip.io/gallery` (health: `/gallery/health`)
 
 ## 핵심 원칙
@@ -64,7 +64,7 @@ printf 'storeFile=keystore/jimi-gallery.p12\nstorePassword=...\nkeyAlias=jimigal
 gradle :app:testReleaseUnitTest :app:assembleRelease
 ```
 
-GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.1`)까지 자동으로 합니다.
+GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.2`)까지 자동으로 합니다.
 
 > 이 개발 환경처럼 Maven 다운로드가 막힌 곳에서 로컬 빌드할 때는 SDK 의 aapt2 를 지정합니다:
 > `gradle :app:assembleRelease --offline -Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/34.0.0/aapt2`
@@ -81,5 +81,13 @@ app/src/main/java/com/kimdongyun/jimigallery/
   JimiClient       서울 서버 API
   JimiUploadService 백그라운드 업로드(포그라운드 알림·진행률)
   JimiJobStore     업로드 진행 상태 영속 저장(SharedPreferences)
-  ThumbnailBuilder 썸네일 생성(640px/JPEG 70)
+  ThumbnailBuilder 썸네일 생성(640px/JPEG 70, ImageDecoder 폴백)
 ```
+
+## 0장 업로드 방지 (v1.0.2)
+
+- 업로드가 끝나면 **실제 올라간 장수**와 **서버 `photo_count`** 를 확인하고, 0장이면 `FAILED` 로 끝낸다
+  (`UploadGuard.verdict` — 순수 Kotlin, 단위 테스트 대상). 절대 `WAITING_JIMI`(지미 분류 대기)로 넘기지 않는다.
+- 썸네일 실패는 `ThumbAttempt` 에 단계별 사유(사진 이름·MIME·예외 클래스명·메시지)를 모아 화면·알림에 남긴다.
+- 폴백: BitmapFactory → ImageDecoder(API 28+, HEIC/AVIF·EXIF 회전) → MediaStore `EXTERNAL_CONTENT_URI` URI 재시도.
+- Android 14+ '일부 사진만 허용'(`READ_MEDIA_VISUAL_USER_SELECTED`) 상태를 구분해 안내한다.

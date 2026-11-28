@@ -11,6 +11,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import com.kimdongyun.jimigallery.core.ThumbFailure
+import com.kimdongyun.jimigallery.core.UploadGuard
+import com.kimdongyun.jimigallery.core.UploadItem
 import com.kimdongyun.jimigallery.core.UploadProgress
 import com.kimdongyun.jimigallery.core.UploadStatus
 import java.util.concurrent.CopyOnWriteArrayList
@@ -99,14 +102,16 @@ class JimiUploadService : Service() {
             }
 
             val prev = store.load()
-            val resume = prev.sessionId != null &&
+            val samePlan = prev.sessionId != null &&
                 prev.total == photos.size &&
                 store.jobIds() == ids &&
-                prev.status != UploadStatus.APPLIED &&
-                prev.done > 0 && prev.done < photos.size
+                prev.status != UploadStatus.APPLIED
+            val resume = samePlan && prev.done > 0 && prev.done < photos.size
+            // 0장으로 끝난 실패는 같은 세션을 다시 썼다 — 빈 세션이 계속 쌓이지 않게.
+            val reuseEmpty = samePlan && prev.done == 0 && prev.serverCount == 0
 
             val client = JimiClient(prefs.serverUrl, prefs.apiToken)
-            val sid = if (resume) {
+            val sid = if (resume || reuseEmpty) {
                 prev.sessionId!!
             } else {
                 client.createSession("${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE}")
@@ -125,29 +130,91 @@ class JimiUploadService : Service() {
             publish(job, resume)
 
             var done = job.done
+            var uploaded = 0          // 이번 실행에서 실제로 서버에 올라간 장수
+            var failedCount = 0       // 썸네일을 만들지 못한 장수(전체)
+            val failures = ArrayList<ThumbFailure>()  // 화면에 보여 줄 실패 사유(최대 MAX_KEEP)
+            val notes = ArrayList<String>()           // 서버 저장 수·권한 상태 같은 덧붙임
             for (batch in photos.drop(done).chunked(BATCH)) {
                 if (cancelRequested) {
                     markFailed("사용자가 취소했습니다.")
                     return
                 }
-                val items = batch.mapNotNull { ThumbnailBuilder.build(applicationContext, it) }
-                if (items.isNotEmpty()) client.uploadPhotos(sid, items)
+                val items = ArrayList<UploadItem>(batch.size)
+                for (p in batch) {
+                    val r = ThumbnailBuilder.buildWithError(applicationContext, p)
+                    val item = r.item
+                    if (item != null) {
+                        items.add(item)
+                    } else {
+                        failedCount++
+                        val failure = r.failure
+                        if (failure != null && failures.size < MAX_KEEP) failures.add(failure)
+                    }
+                }
+                if (items.isNotEmpty()) {
+                    val stored = client.uploadPhotos(sid, items)
+                    uploaded += items.size
+                    if (stored < items.size) {
+                        notes.add("서버 저장 ${stored}/${items.size}장")
+                    }
+                }
                 done += batch.size
-                job = job.copy(done = done, updatedAt = System.currentTimeMillis())
+                job = job.copy(
+                    done = done,
+                    failed = failedCount,
+                    updatedAt = System.currentTimeMillis()
+                )
                 store.save(job)
                 publish(job, false)
                 if (!lock.isHeld) lock.acquire(30L * 60L * 1000L)
             }
 
+            // 마지막 확인: 서버가 실제로 몇 장 갖고 있는지(photo_count)를 본다.
+            // 이 값이 0 이면 우리가 '올렸다'고 생각해도 완료로 넘기지 않는다.
+            val info = try {
+                client.sessionInfo(sid)
+            } catch (e: Exception) {
+                null
+            }
+            val serverCount = info?.photoCount ?: uploaded
+            if (info != null && info.photoCount <= 0 && uploaded > 0) {
+                notes.add("서버 확인 결과 0장")
+            }
+            accessNotice()?.let { notes.add(it) }
+
+            val verdict = UploadGuard.verdict(
+                total = photos.size,
+                uploaded = serverCount,
+                failures = failures,
+                notes = notes,
+                failedCount = failedCount
+            )
+            if (!verdict.complete) {
+                // 0장 업로드 — 절대 '지미 분류 대기'(100%)로 넘기지 않는다.
+                // 진행률도 실제 올라간 장수(0)로 낮춰 '100% 완료'와 헷갈리지 않게 한다.
+                store.save(
+                    job.copy(
+                        done = verdict.uploaded,
+                        failed = verdict.failed,
+                        serverCount = serverCount,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                markFailed(verdict.error ?: "사진을 1장도 올리지 못했습니다.")
+                return
+            }
+
             job = job.copy(
                 status = UploadStatus.WAITING_JIMI,
                 done = photos.size,
-                serverCount = photos.size,
+                failed = verdict.failed,
+                error = verdict.error,
+                serverCount = serverCount,
                 updatedAt = System.currentTimeMillis()
             )
             store.save(job)
             publish(job, false)
-            showFinishedNotification(photos.size)
+            showFinishedNotification(serverCount)
         } catch (e: Exception) {
             markFailed(e.message ?: e.javaClass.simpleName)
         } catch (e: OutOfMemoryError) {
@@ -160,6 +227,14 @@ class JimiUploadService : Service() {
             stopSelf()
             JimiUploadBus.notifyChanged()
         }
+    }
+
+    /** '일부 사진만 허용' 같은 권한 상태를 실패 안내에 덧붙인다. */
+    private fun accessNotice(): String? = when (PhotoRepository(this).accessState()) {
+        PhotoAccess.PARTIAL_SELECTED ->
+            "사진 접근이 '일부 사진만 허용' 상태입니다. 설정에서 '모든 사진 허용'으로 바꾸면 전체 사진을 보낼 수 있습니다"
+        PhotoAccess.NONE -> "사진 접근 권한이 없습니다"
+        PhotoAccess.ALL -> null
     }
 
     private fun markFailed(message: String) {
@@ -178,7 +253,11 @@ class JimiUploadService : Service() {
     private fun publish(job: JimiJob, resuming: Boolean) {
         val text = when (job.status) {
             UploadStatus.UPLOADING -> UploadProgress.uploadLabel(job.done, job.total)
-            UploadStatus.WAITING_JIMI -> "업로드 완료 · ${job.total}장 (지미 분류 대기)"
+            UploadStatus.WAITING_JIMI -> {
+                val count = if (job.serverCount > 0) job.serverCount else job.total
+                "업로드 완료 · ${count}장 (지미 분류 대기)" +
+                    if (job.failed > 0) " · ${job.failed}장 건너뜀" else ""
+            }
             UploadStatus.FAILED -> UploadProgress.failedLabel(job.done, job.total)
             else -> "${job.total}장"
         }
@@ -293,6 +372,9 @@ class JimiUploadService : Service() {
         private const val NOTIF_ONGOING = 4101
         private const val NOTIF_DONE = 4102
         private const val BATCH = 8
+
+        /** 화면에 남길 실패 사유 최대 개수(나머지는 건수로만 센다). */
+        private const val MAX_KEEP = 20
 
         /** 지금 업로드가 돌고 있는지. 화면·중복 시작 판단에 쓴다. */
         @Volatile

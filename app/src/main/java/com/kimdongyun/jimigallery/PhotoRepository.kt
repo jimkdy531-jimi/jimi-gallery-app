@@ -1,14 +1,46 @@
 package com.kimdongyun.jimigallery
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import com.kimdongyun.jimigallery.core.PhotoInfo
 
+/** 사진 접근 권한 상태. Android 14+ 의 '일부 사진만 허용'을 '전체 허용'과 구분한다. */
+enum class PhotoAccess {
+    ALL,              // 모든 사진 읽기 허용
+    PARTIAL_SELECTED, // READ_MEDIA_VISUAL_USER_SELECTED 만 허용 — 고른 사진만 보임
+    NONE              // 권한 없음
+}
+
 /** MediaStore 에서 사진 목록을 읽는다. 원본은 절대 서버로 보내지 않는다. */
 class PhotoRepository(private val ctx: Context) {
+
+    /**
+     * 지금 사진 접근이 어느 수준인지.
+     * '일부 사진만 허용'이면 MediaStore 조회는 되지만 고르지 않은 사진의 URI 는 열리지 않아
+     * 썸네일 생성이 실패한다 — 상태 안내에 이 구분을 쓴다.
+     */
+    fun accessState(): PhotoAccess {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (granted(Manifest.permission.READ_MEDIA_IMAGES)) return PhotoAccess.ALL
+            if (Build.VERSION.SDK_INT >= 34 &&
+                granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            ) {
+                return PhotoAccess.PARTIAL_SELECTED
+            }
+            return PhotoAccess.NONE
+        }
+        @Suppress("DEPRECATION")
+        val legacy = Manifest.permission.READ_EXTERNAL_STORAGE
+        return if (granted(legacy)) PhotoAccess.ALL else PhotoAccess.NONE
+    }
+
+    private fun granted(permission: String): Boolean =
+        ctx.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     fun collectionUri(): Uri =
         if (Build.VERSION.SDK_INT >= 29) {

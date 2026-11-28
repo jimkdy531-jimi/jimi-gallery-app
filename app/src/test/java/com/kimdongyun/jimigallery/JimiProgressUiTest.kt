@@ -5,6 +5,7 @@ import android.view.View
 import android.view.ViewGroup
 import com.kimdongyun.jimigallery.core.UploadStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Before
@@ -85,8 +86,7 @@ class JimiProgressUiTest {
     }
 
     @Test
-    fun staleUploadingStateBecomesResumableFailure() {
-        val store = JimiJobStore(RuntimeEnvironment.getApplication())
+    fun staleUploadingStateBecomesResumableFailure() {        val store = JimiJobStore(RuntimeEnvironment.getApplication())
         store.save(JimiJob(status = UploadStatus.UPLOADING, sessionId = "s-test", total = 120, done = 35))
         store.saveJobIds(listOf(1L, 2L, 3L))
         val activity = openJimiTab()
@@ -96,6 +96,31 @@ class JimiProgressUiTest {
         val texts = textsOf(activity)
         assertTrue("멈춘 지점을 보여야 합니다: $texts", texts.any { it == "35 / 120장 (29%)" })
         assertTrue("이어서 업로드 버튼이 있어야 합니다: $texts", texts.any { it.startsWith("이어서 업로드") })
+        store.clear()
+    }
+
+    /** v1.0.2 회귀 방지: 0장 업로드는 '100% 완료'가 아니라 실패로 보여야 한다. */
+    @Test
+    fun zeroUploadShowsFailureNotComplete() {
+        val store = JimiJobStore(RuntimeEnvironment.getApplication())
+        val reason = "사진을 1장도 올리지 못했습니다 (총 120장 중 0장 성공). " +
+            "원인: \"IMG_0001.heic\"(image/heic) ImageDecoder DecodeException: unsupported"
+        store.save(
+            JimiJob(
+                status = UploadStatus.FAILED,
+                sessionId = "s-test",
+                total = 120,
+                done = 0,
+                failed = 120,
+                error = reason
+            )
+        )
+        val activity = openJimiTab()
+        val texts = textsOf(activity)
+        assertFalse("완료(100%)로 보이면 안 됩니다: $texts", texts.any { it == "120 / 120장 (100%)" })
+        assertTrue("진행률이 0장으로 보여야 합니다: $texts", texts.any { it == "0 / 120장 (0%)" })
+        assertTrue("중단 상태로 보여야 합니다: $texts", texts.any { it.startsWith("업로드 중단") })
+        assertTrue("실패 이유가 화면에 있어야 합니다: $texts", texts.any { it.contains("1장도 올리지 못했습니다") })
         store.clear()
     }
 }
