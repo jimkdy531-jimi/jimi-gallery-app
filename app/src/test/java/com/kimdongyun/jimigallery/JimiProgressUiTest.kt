@@ -99,3 +99,46 @@ class JimiProgressUiTest {
         store.clear()
     }
 }
+
+/**
+ * 백그라운드 업로드 서비스가 실제로 뜰 수 있는지(포그라운드 알림을 걸고 돌다가
+ * 오류를 상태로 남기는지)를 확인한다. 네트워크 없이도 도는 경로(토큰 없음)로 시험한다.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class JimiUploadServiceUiSmokeTest {
+
+    @Before
+    fun requireRobolectricRuntime() {
+        Assume.assumeTrue(
+            "ROBOLECTRIC_JAR_DIR 가 없어 서비스 스모크 테스트를 건너뜁니다",
+            !System.getenv("ROBOLECTRIC_JAR_DIR").isNullOrBlank()
+        )
+    }
+
+    @Test
+    fun missingTokenStopsWithClearStateInsteadOfCrashing() {
+        val ctx = RuntimeEnvironment.getApplication()
+        AppPrefs(ctx).apiToken = ""
+        val store = JimiJobStore(ctx)
+        store.clear()
+
+        val intent = android.content.Intent(ctx, JimiUploadService::class.java)
+            .setAction(JimiUploadService.ACTION_START)
+            .putExtra(JimiUploadService.EXTRA_IDS, longArrayOf(11L, 12L))
+        val controller = Robolectric.buildService(JimiUploadService::class.java, intent).create()
+        controller.startCommand(0, 0)
+
+        var job = store.load()
+        val deadline = System.currentTimeMillis() + 5000
+        while (System.currentTimeMillis() < deadline && job.status != UploadStatus.FAILED) {
+            Thread.sleep(50)
+            job = store.load()
+        }
+        assertEquals(UploadStatus.FAILED, job.status)
+        assertTrue("오류 이유를 남겨야 합니다: ${job.error}", job.error?.contains("토큰") == true)
+
+        controller.destroy()
+        store.clear()
+    }
+}
