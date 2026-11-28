@@ -2,7 +2,7 @@
 
 김동윤 님의 폰 사진을 **날짜별·폴더별로 보고, SD 카드로 정리하고, 지미에게 분류를 맡기는** 안드로이드 앱입니다.
 
-- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.0.apk`
+- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.1.apk` (v1.0.0 과 같은 키로 서명 → 덮어쓰기 업데이트)
 - 서울 서버 API: `https://3-36-0-31.sslip.io/gallery` (health: `/gallery/health`)
 
 ## 핵심 원칙
@@ -18,7 +18,16 @@
 | 사진 | 날짜별·폴더별 묶음 보기, 필터(전체/중요/스크린샷/큰 사진), 길게 눌러 여러 장 선택 후 지미·SD·드라이브·삭제 |
 | 폴더 | 버킷별 장수·용량, 눌러서 그 폴더만 보기 |
 | 정리 | 중복·유사 사진(크기+촬영시각+해상도), 스크린샷, 10MB 이상 큰 사진, SD 카드 폴더 지정 |
-| 지미 | 썸네일 업로드 → 정리안 불러오기 → SD 카드에 적용, 중요 ★ 드라이브 백업, 세션(서버 썸네일) 삭제 |
+| 지미 | 진행 상황 카드(항상 표시: 진행 바·퍼센트·건수), 썸네일 업로드 → 정리안 불러오기 → SD 카드에 적용, 중요 ★ 드라이브 백업, 세션(서버 썸네일) 삭제 |
+
+## 백그라운드 업로드 (v1.0.1)
+
+- '지미에게 정리 맡기기'는 `JimiUploadService`(포그라운드 서비스, `foregroundServiceType="dataSync"`)에서 돈다.
+  화면을 나가거나 꺼도 업로드가 이어지고, 알림창에 `24 / 120장 업로드 중 · 20%` 가 표시된다(알림에서 취소 가능).
+- 진행 상태는 `JimiJobStore`(SharedPreferences `jimi_gallery`)에 저장돼 앱을 다시 열면 복원되고,
+  중단됐으면 `이어서 업로드`로 남은 장부터 보낸다. 서버는 같은 사진 ID를 겹쳐 받아도 한 장으로 유지한다.
+- Android 13+ `POST_NOTIFICATIONS` 런타임 권한, `FOREGROUND_SERVICE`·`FOREGROUND_SERVICE_DATA_SYNC`·`WAKE_LOCK` 선언.
+- 이미 돌고 있는 작업은 다시 시작하지 않는다(서비스 실행 플래그).
 | 사진 크게 보기 | 좌우 밀기 이전·다음, 위로 밀기 삭제, 아래로 밀기 닫기, ★ 중요, 드라이브 공유 |
 
 큰 글씨(15~22sp), 높은 대비, 한국어 UI — 노안에 맞춘 화면입니다. Android 8.0(API 26) 이상.
@@ -55,17 +64,22 @@ printf 'storeFile=keystore/jimi-gallery.p12\nstorePassword=...\nkeyAlias=jimigal
 gradle :app:testReleaseUnitTest :app:assembleRelease
 ```
 
-GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 릴리스 APK → GitHub Release(`v1.0.0`)까지 자동으로 합니다.
+GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.1`)까지 자동으로 합니다.
+
+> 이 개발 환경처럼 Maven 다운로드가 막힌 곳에서 로컬 빌드할 때는 SDK 의 aapt2 를 지정합니다:
+> `gradle :app:assembleRelease --offline -Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/34.0.0/aapt2`
 
 ## 구조
 
 ```
 app/src/main/java/com/kimdongyun/jimigallery/
-  core/            순수 로직(JSON, 분류, 중복 탐지, 정리안 파싱, 업로드 계산) — JVM 단위 테스트 대상
+  core/            순수 로직(JSON, 분류, 중복 탐지, 정리안 파싱, 업로드 계산, 진행률 문구) — JVM 단위 테스트 대상
   MainActivity     사진·폴더·정리·지미 4탭
   PhotoActivity    사진 크게 보기(스와이프)
   SettingsActivity 서버 주소·토큰·SD 폴더·폴더 이름
   SdCardStore      SAF 폴더 생성·복사
   JimiClient       서울 서버 API
+  JimiUploadService 백그라운드 업로드(포그라운드 알림·진행률)
+  JimiJobStore     업로드 진행 상태 영속 저장(SharedPreferences)
   ThumbnailBuilder 썸네일 생성(640px/JPEG 70)
 ```

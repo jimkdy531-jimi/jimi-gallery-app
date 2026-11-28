@@ -11,6 +11,9 @@ import java.util.zip.GZIPInputStream
 
 class ApiException(val code: Int, message: String) : IOException(message)
 
+/** 서버 세션의 현재 상태. */
+data class SessionInfo(val photoCount: Int, val planReady: Boolean, val status: String?)
+
 /** 서울 서버의 지미 갤러리 API 클라이언트. 원본 사진은 보내지 않는다. */
 class JimiClient(private val baseUrl: String, private val token: String) {
 
@@ -129,6 +132,30 @@ class JimiClient(private val baseUrl: String, private val token: String) {
         val o = MiniJson.obj(text) ?: return false
         val s = o["session"] as? Map<*, *> ?: return false
         return s["plan_ready"] == true
+    }
+
+    /** 세션 상태(장수·정리안 준비 여부). 화면에 '현재 N장 대기 중'을 보여 주려고 쓴다. */
+    fun sessionInfo(sessionId: String): SessionInfo? {
+        val (code, text) = request("GET", "/sessions/$sessionId")
+        if (code == 404) return null
+        if (code == 401) throw ApiException(401, "API 토큰이 맞지 않습니다.")
+        if (code != 200) return null
+        val o = MiniJson.obj(text) ?: return null
+        val s = o["session"] as? Map<*, *> ?: return null
+        val count = number(s["photo_count"])
+        return SessionInfo(
+            photoCount = count,
+            planReady = s["plan_ready"] == true,
+            status = s["status"] as? String
+        )
+    }
+
+    private fun number(v: Any?): Int = when (v) {
+        is Long -> v.toInt()
+        is Int -> v
+        is Double -> v.toInt()
+        is String -> v.toIntOrNull() ?: 0
+        else -> 0
     }
 
     fun complete(sessionId: String, applied: Int) {

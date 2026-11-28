@@ -19,7 +19,22 @@ class PhotoRepository(private val ctx: Context) {
 
     fun uriFor(id: Long): Uri = ContentUris.withAppendedId(collectionUri(), id)
 
-    fun loadAll(): List<PhotoInfo> {
+    fun loadAll(): List<PhotoInfo> = query(null, null).sortedByDescending { it.time }
+
+    /** 작업으로 넘긴 사진 ID 만 읽는다(백그라운드 업로드용). 넘긴 순서를 지킨다. */
+    fun loadByIds(ids: List<Long>): List<PhotoInfo> {
+        if (ids.isEmpty()) return emptyList()
+        val found = HashMap<Long, PhotoInfo>(ids.size * 2)
+        val col = MediaStore.Images.Media._ID
+        for (chunk in ids.chunked(400)) {
+            val args = chunk.map { it.toString() }.toTypedArray()
+            val selection = col + " IN (" + args.joinToString(",") { "?" } + ")"
+            for (p in query(selection, args)) found[p.id] = p
+        }
+        return ids.mapNotNull { found[it] }
+    }
+
+    private fun query(selection: String?, selectionArgs: Array<String>?): List<PhotoInfo> {
         val cols = mutableListOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
@@ -40,7 +55,7 @@ class PhotoRepository(private val ctx: Context) {
         val out = ArrayList<PhotoInfo>(2048)
         try {
             ctx.contentResolver.query(
-                collectionUri(), cols.toTypedArray(), null, null,
+                collectionUri(), cols.toTypedArray(), selection, selectionArgs,
                 MediaStore.Images.Media.DATE_TAKEN + " DESC"
             )?.use { c ->
                 val iId = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
@@ -84,7 +99,7 @@ class PhotoRepository(private val ctx: Context) {
         } catch (e: Exception) {
             return emptyList()
         }
-        return out.sortedByDescending { it.time }
+        return out
     }
 
     /** 폴더(버킷)별 요약. */

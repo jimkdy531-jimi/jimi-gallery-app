@@ -2,8 +2,8 @@
 # 빌드 결과를 GitHub Release 에도 붙인다.
 # 서명 시크릿이 있을 때만(릴리스 키로 서명된 APK) 실행한다.
 set -euo pipefail
-TAG="v1.0.0"
-APK_NAME="Jimi-Gallery-v1.0.0.apk"
+TAG="v1.0.1"
+APK_NAME="Jimi-Gallery-v1.0.1.apk"
 : "${GH_TOKEN:?GH_TOKEN missing}"
 
 if [ -z "${JIMI_KEYSTORE_BASE64:-}" ]; then

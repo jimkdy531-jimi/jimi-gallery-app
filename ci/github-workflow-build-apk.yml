@@ -34,8 +34,8 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Jimi-Gallery-v1.0.0
-          path: out/Jimi-Gallery-v1.0.0.apk
+          name: Jimi-Gallery-v1.0.1
+          path: out/Jimi-Gallery-v1.0.1.apk
 
       - name: Publish GitHub Release
         env:

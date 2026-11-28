@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# GitHub Actions 용 릴리스 빌드 (지미 갤러리 v1.0.0)
+# GitHub Actions 용 릴리스 빌드 (지미 갤러리 v1.0.1)
 # 서명 키는 저장소에 넣지 않는다.
 #   - 시크릿 JIMI_KEYSTORE_BASE64/JIMI_KEYSTORE_PASSWORD 가 있으면 그 키로 서명
 #   - 없으면 Gradle 기본(debug) 키로 빌드해 '빌드 성공'을 확인하고, 배포용 APK 는
 #     배포 담당이 릴리스 키로 다시 서명해 올린다.
 set -euo pipefail
 
-APP_VERSION="1.0.0"
+APP_VERSION="1.0.1"
 APK_NAME="Jimi-Gallery-v${APP_VERSION}.apk"
 
 if [ -n "${JIMI_KEYSTORE_BASE64:-}" ] && [ -n "${JIMI_KEYSTORE_PASSWORD:-}" ]; then
@@ -45,12 +45,20 @@ cd "${GITHUB_WORKSPACE:-$(pwd)}"
 gradle :app:testReleaseUnitTest --no-daemon --console=plain
 echo "::endgroup::"
 
+echo "::group::lint"
+gradle :app:lintRelease --no-daemon --console=plain
+echo "::endgroup::"
+
 echo "::group::gradle assembleRelease"
 gradle :app:assembleRelease --no-daemon --console=plain
 echo "::endgroup::"
 
 mkdir -p out
 cp app/build/outputs/apk/release/app-release.apk "out/${APK_NAME}"
+# .github/workflows/build-apk.yml 의 'Upload artifact' 경로는 App 권한(workflows)이 없어
+# 저장소에서 직접 바꿀 수 없다. 예전 이름으로도 같은 파일을 복사해 워크플로가 깨지지 않게 한다.
+# (워크플로를 v1.0.1 이름으로 바꾸면 이 줄은 지워도 된다)
+cp "out/${APK_NAME}" "out/Jimi-Gallery-v1.0.0.apk"
 "$ANDROID_HOME"/build-tools/34.0.0/apksigner verify --print-certs "out/${APK_NAME}" | head -3
 ls -l out
 sha256sum "out/${APK_NAME}"

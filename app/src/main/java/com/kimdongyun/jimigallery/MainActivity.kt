@@ -5,12 +5,15 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
@@ -27,8 +30,11 @@ import android.widget.Toast
 import com.kimdongyun.jimigallery.core.CategoryClassifier
 import com.kimdongyun.jimigallery.core.DupFinder
 import com.kimdongyun.jimigallery.core.PhotoInfo
+import com.kimdongyun.jimigallery.core.Plan
 import com.kimdongyun.jimigallery.core.PlanParser
 import com.kimdongyun.jimigallery.core.TextUtil
+import com.kimdongyun.jimigallery.core.UploadProgress
+import com.kimdongyun.jimigallery.core.UploadStatus
 
 class MainActivity : Activity() {
 
@@ -37,11 +43,14 @@ class MainActivity : Activity() {
         private const val REQ_TREE = 102
         private const val REQ_DELETE = 103
         private const val REQ_PHOTO = 104
+        private const val REQ_NOTIF = 105
         private const val TAB_PHOTOS = 0
         private const val TAB_FOLDERS = 1
         private const val TAB_CLEAN = 2
-        private const val TAB_JIMI = 3
+        const val TAB_JIMI = 3
+        const val EXTRA_START_TAB = "start_tab"
         private const val MAX_DELETE_BATCH = 800
+        private const val JIMI_POLL_MS = 5000L
         private val FILTERS = listOf("전체", "중요 ★", "스크린샷", "큰 사진(10MB↑)")
     }
 
@@ -69,6 +78,31 @@ class MainActivity : Activity() {
     private var pendingPost: (() -> Unit)? = null
     private var resultPhotos: List<PhotoInfo> = emptyList()
 
+    // 지미 진행 상황(지미 탭)
+    private lateinit var jobStore: JimiJobStore
+    private var jimiBar: ProgressBar? = null
+    private var jimiCountText: TextView? = null
+    private var jimiStateText: TextView? = null
+    private var jimiNoteText: TextView? = null
+    private var checkingJimi = false
+    private var applyDialog: AlertDialog? = null
+    private val pollHandler = Handler(Looper.getMainLooper())
+    private val uploadListener: () -> Unit = {
+        runOnUiThread { updateJimiViews(jobStore.load()) }
+    }
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (currentTab != TAB_JIMI) return
+            val job = jobStore.load()
+            if (job.status == UploadStatus.WAITING_JIMI && !busy) {
+                checkJimiProgress(silent = true, showSpinner = false)
+            } else {
+                updateJimiViews(job)
+            }
+            pollHandler.postDelayed(this, JIMI_POLL_MS)
+        }
+    }
+
     // ---------------------------------------------------------------- lifecycle
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,6 +110,7 @@ class MainActivity : Activity() {
         prefs = AppPrefs(this)
         repo = PhotoRepository(this)
         thumbs = ThumbCache(this)
+        jobStore = JimiJobStore(this)
 
         content = findViewById(R.id.content)
         progress = findViewById(R.id.progress)
@@ -114,7 +149,7 @@ class MainActivity : Activity() {
         }
         findViewById<Button>(R.id.selClear).setOnClickListener { hideSelectionBar() }
 
-        selectTab(TAB_PHOTOS)
+        selectTab(intent?.getIntExtra(EXTRA_START_TAB, TAB_PHOTOS) ?: TAB_PHOTOS)
         if (hasPhotoPermission()) {
             refreshPhotos()
         } else {
@@ -122,19 +157,57 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val tab = intent?.getIntExtra(EXTRA_START_TAB, TAB_PHOTOS) ?: TAB_PHOTOS
+        selectTab(tab)
+    }
+
     override fun onResume() {
         super.onResume()
+        // 백그라운드 업로드가 시스템에 의해 중단됐으면 그 사실을 상태에 남긴다(이어서 업로드 가능).
+        val job = jobStore.load()
+        if (job.status == UploadStatus.UPLOADING && !JimiUploadService.running) {
+            jobStore.save(
+                job.copy(
+                    status = UploadStatus.FAILED,
+                    error = "작업이 중단되었습니다. '이어서 업로드'를 누르면 ${job.done}장 다음부터 계속합니다.",
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        JimiUploadBus.add(uploadListener)
         if (hasPhotoPermission() && photos.isEmpty()) refreshPhotos()
+        if (currentTab == TAB_JIMI) {
+            showJimiScreen()
+            startJimiPolling()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        JimiUploadBus.remove(uploadListener)
+        pollHandler.removeCallbacks(pollRunnable)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        pollHandler.removeCallbacks(pollRunnable)
+        applyDialog?.dismiss()
         thumbs.clear()
     }
 
-    private fun requiredPermissions(): Array<String> =
-        if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
-        else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    private fun requiredPermissions(): Array<String> {
+        val list = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 33) {
+            list.add(Manifest.permission.READ_MEDIA_IMAGES)
+            list.add(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            list.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        return list.toTypedArray()
+    }
 
     private fun hasPhotoPermission(): Boolean =
         checkSelfPermission(requiredPermissions()[0]) == PackageManager.PERMISSION_GRANTED
@@ -190,6 +263,7 @@ class MainActivity : Activity() {
         currentTab = index
         hideSelectionBar()
         rebuildScreen()
+        if (index == TAB_JIMI) startJimiPolling() else pollHandler.removeCallbacks(pollRunnable)
     }
 
     private fun updateTabColors() {
@@ -526,6 +600,10 @@ class MainActivity : Activity() {
     private fun showJimiScreen() {
         content.removeAllViews()
         adapter = null
+        jimiBar = null
+        jimiCountText = null
+        jimiStateText = null
+        jimiNoteText = null
         val scroll = ScrollView(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -533,6 +611,9 @@ class MainActivity : Activity() {
         }
         scroll.addView(box)
         content.addView(scroll, matchParent())
+
+        val job = jobStore.load()
+        box.addView(progressCard(job))
 
         val tokenSet = prefs.apiToken.isNotBlank()
         box.addView(card(
@@ -544,36 +625,20 @@ class MainActivity : Activity() {
             )
         ))
 
-        val sid = prefs.sessionId
         val important = photos.filter { prefs.isImportant(it.id) }
         val target = if (bucketFilter != null || filterIndex != 0) filtered else photos
         box.addView(card(
             "지미에게 정리 맡기기",
             "썸네일(긴 변 640px, 30~60KB)과 사진 정보만 서울 서버로 보냅니다. 원본은 보내지 않습니다.\n" +
-                "지미가 썸네일을 보고 '어느 폴더로 옮길지·지울지·드라이브에 백업할지' 정리안을 만들어 줍니다.\n" +
+                "보내는 동안 앱을 나가거나 화면을 꺼도 계속되고, 위 진행률과 알림창에서 확인할 수 있습니다.\n" +
                 "보낼 사진: ${target.size}장",
             listOf(
-                "지미에게 정리 맡기기" to { jimiUpload(target) },
-                "중요 ★ 사진만" to { jimiUpload(important) }
+                "지미에게 정리 맡기기 (${target.size}장)" to { jimiUpload(target) },
+                "중요 ★ 사진만 (${important.size}장)" to { jimiUpload(important) }
             )
         ))
 
-        val plan = prefs.lastPlanJson?.let { runCatching { PlanParser.parse(it) }.getOrNull() }
-        box.addView(card(
-            "지미 정리안",
-            if (plan == null || plan.items.isEmpty()) {
-                if (sid == null) "아직 보낸 세션이 없습니다. 먼저 '지미에게 정리 맡기기'를 눌러 주세요."
-                else "정리안을 아직 받지 못했습니다. 조금 뒤 '정리안 불러오기'를 눌러 주세요.\n세션: $sid"
-            } else {
-                plan.summary.ifBlank { "지미가 정리안을 만들었습니다." } +
-                    "\n\n대상 ${plan.items.size}장 · 옮김 ${plan.countAction("move")} · 지움 ${plan.countAction("delete")} · 드라이브 ${plan.driveTargets().size}" +
-                    "\n폴더: " + plan.countByFolder().entries.joinToString(", ") { "${it.key} ${it.value}" }
-            },
-            listOf(
-                "정리안 불러오기" to { jimiFetchPlan() },
-                "SD 카드에 적용" to { jimiApplyPlan() }
-            )
-        ))
+        box.addView(planCard(job))
 
         box.addView(card(
             "중요 사진 드라이브 백업",
@@ -586,6 +651,7 @@ class MainActivity : Activity() {
             )
         ))
 
+        val sid = prefs.sessionId ?: job.sessionId
         if (sid != null) {
             box.addView(card(
                 "세션 정리",
@@ -597,12 +663,217 @@ class MainActivity : Activity() {
         box.addView(card(
             "이렇게 쓰면 됩니다",
             "1) 사진 탭에서 사진을 봅니다.\n" +
-                "2) '지미' 탭 → 지미에게 정리 맡기기\n" +
-                "3) 잠시 뒤 '정리안 불러오기'\n" +
-                "4) 'SD 카드에 적용' → 폴더별로 옮기고, 지울 사진은 확인 후 삭제\n" +
+                "2) '지미' 탭 → 지미에게 정리 맡기기 (앱을 나가도 계속됩니다)\n" +
+                "3) 진행률이 100%가 되면 지미가 분류표를 만듭니다. 이 화면에서 자동 확인합니다.\n" +
+                "4) '정리안 도착!' → 미리보기 → 'SD 카드에 적용' → 폴더별로 옮기고, 지울 사진은 확인 후 삭제\n" +
                 "5) '서버 썸네일 지우기'로 마무리",
             emptyList()
         ))
+    }
+
+    /** 지미 탭 맨 위의 진행률 카드. 어떤 상태에서도 항상 보인다. */
+    private fun progressCard(job: JimiJob): LinearLayout {
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.parseColor("#E2E8F0"))
+            }
+        }
+
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(TextView(this).apply {
+            text = "진행 상황"
+            textSize = 20f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0B1220"))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(TextView(this).apply {
+            text = job.status.label
+            textSize = 15f
+            setTextColor(statusColor(job.status))
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            background = GradientDrawable().apply {
+                setColor(statusBackground(job.status))
+                cornerRadius = dp(12).toFloat()
+            }
+        })
+        box.addView(head)
+
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = job.barPercent
+            progressTintList = ColorStateList.valueOf(statusColor(job.status))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
+        }
+        val barLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18))
+        barLp.topMargin = dp(10)
+        box.addView(bar, barLp)
+        jimiBar = bar
+
+        val count = TextView(this).apply {
+            text = UploadProgress.countPercent(job.done, job.total)
+            textSize = 26f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0B1220"))
+            setPadding(0, dp(8), 0, 0)
+        }
+        box.addView(count)
+        jimiCountText = count
+
+        val state = TextView(this).apply {
+            text = jimiStateLine(job)
+            textSize = 17f
+            setTextColor(Color.parseColor("#1E3A8A"))
+            setPadding(0, dp(2), 0, 0)
+        }
+        box.addView(state)
+        jimiStateText = state
+
+        val note = TextView(this).apply {
+            text = UploadProgress.statusNote(job.status, job.updatedAt, job.error)
+            textSize = 15f
+            setTextColor(Color.parseColor("#475569"))
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        box.addView(note)
+        jimiNoteText = note
+
+        for ((label, action) in progressButtons(job)) {
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.topMargin = dp(6)
+            box.addView(button(label, action), lp)
+        }
+
+        val wrapLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        wrapLp.setMargins(0, dp(6), 0, dp(6))
+        wrap.addView(box, wrapLp)
+        return wrap
+    }
+
+    private fun jimiStateLine(job: JimiJob): String = when (job.status) {
+        UploadStatus.IDLE -> "아직 보낸 작업이 없습니다"
+        UploadStatus.UPLOADING -> UploadProgress.uploadLabel(job.done, job.total)
+        UploadStatus.WAITING_JIMI -> UploadProgress.waitingLabel(
+            if (job.serverCount > 0) job.serverCount else job.total,
+            job.lastCheckAt
+        )
+        UploadStatus.READY -> UploadProgress.readyLabel(
+            if (job.planTotal > 0) job.planTotal else job.total,
+            job.planFolders
+        )
+        UploadStatus.APPLIED -> job.planSummary.ifBlank {
+            UploadProgress.appliedLabel(job.total, job.done, 0)
+        }
+        UploadStatus.FAILED -> UploadProgress.failedLabel(job.done, job.total)
+    }
+
+    private fun progressButtons(job: JimiJob): List<Pair<String, () -> Unit>> {
+        val out = ArrayList<Pair<String, () -> Unit>>()
+        when (job.status) {
+            UploadStatus.UPLOADING -> {
+                out.add("업로드 취소" to { cancelJimiUpload() })
+                out.add("지금 진행률 새로 읽기" to {
+                    updateJimiViews(jobStore.load())
+                    toast("진행률을 다시 읽었습니다")
+                })
+            }
+            UploadStatus.FAILED -> {
+                if (UploadProgress.canResume(job.status, job.done, job.total)) {
+                    out.add("이어서 업로드 (${job.done}장 다음부터)" to { resumeJimiUpload() })
+                }
+                out.add("처음부터 다시 보내기" to {
+                    jimiUpload(if (bucketFilter != null || filterIndex != 0) filtered else photos)
+                })
+            }
+            UploadStatus.WAITING_JIMI -> out.add("지미 정리안 지금 확인" to { jimiFetchPlan() })
+            UploadStatus.READY -> {
+                out.add("정리안 미리보기" to { jimiPreviewPlan() })
+                out.add("SD 카드에 적용" to { jimiApplyPlan() })
+            }
+            UploadStatus.APPLIED -> out.add("정리안 다시 보기" to { jimiPreviewPlan() })
+            UploadStatus.IDLE -> {}
+        }
+        return out
+    }
+
+    private fun planCard(job: JimiJob): LinearLayout {
+        val plan = currentPlan()
+        val sid = job.sessionId ?: prefs.sessionId
+        val body: String = when {
+            plan != null && plan.items.isNotEmpty() -> {
+                val folders = plan.countByFolder()
+                UploadProgress.readyLabel(
+                    if (job.planTotal > 0) job.planTotal else plan.items.size,
+                    folders.size
+                ) +
+                    "\n\n대상 ${plan.items.size}장 · 옮김 ${plan.countAction("move")} · 지움 ${plan.countAction("delete")} · 드라이브 ${plan.driveTargets().size}" +
+                    "\n폴더: " + folders.entries.joinToString(", ") { "${it.key} ${it.value}" } +
+                    (if (plan.summary.isNotBlank()) "\n\n${plan.summary}" else "")
+            }
+            job.status == UploadStatus.WAITING_JIMI -> {
+                UploadProgress.waitingLabel(
+                    if (job.serverCount > 0) job.serverCount else job.total,
+                    job.lastCheckAt
+                ) + "\n지미가 분류표를 올리면 '정리안 도착!'으로 바뀌고 미리보기·적용 버튼이 켜집니다."
+            }
+            sid == null -> "아직 보낸 세션이 없습니다. 먼저 '지미에게 정리 맡기기'를 눌러 주세요."
+            else -> "정리안을 아직 받지 못했습니다. '정리안 불러오기'를 눌러 확인해 주세요.\n세션: $sid"
+        }
+        val buttons = ArrayList<Pair<String, () -> Unit>>()
+        buttons.add("정리안 불러오기" to { jimiFetchPlan() })
+        if (plan != null && plan.items.isNotEmpty()) {
+            buttons.add("정리안 미리보기" to { jimiPreviewPlan() })
+        }
+        buttons.add("SD 카드에 적용" to { jimiApplyPlan() })
+        return card("지미 정리안", body, buttons)
+    }
+
+    private fun currentPlan(): Plan? =
+        prefs.lastPlanJson?.let { runCatching { PlanParser.parse(it) }.getOrNull() }
+
+    private fun statusColor(status: UploadStatus): Int = when (status) {
+        UploadStatus.UPLOADING -> Color.parseColor("#1D4ED8")
+        UploadStatus.WAITING_JIMI -> Color.parseColor("#B45309")
+        UploadStatus.READY -> Color.parseColor("#15803D")
+        UploadStatus.APPLIED -> Color.parseColor("#0F766E")
+        UploadStatus.FAILED -> Color.parseColor("#B91C1C")
+        UploadStatus.IDLE -> Color.parseColor("#475569")
+    }
+
+    private fun statusBackground(status: UploadStatus): Int = when (status) {
+        UploadStatus.UPLOADING -> Color.parseColor("#DBEAFE")
+        UploadStatus.WAITING_JIMI -> Color.parseColor("#FEF3C7")
+        UploadStatus.READY -> Color.parseColor("#DCFCE7")
+        UploadStatus.APPLIED -> Color.parseColor("#CCFBF1")
+        UploadStatus.FAILED -> Color.parseColor("#FEE2E2")
+        UploadStatus.IDLE -> Color.parseColor("#E2E8F0")
+    }
+
+    /** 저장된 상태를 화면(진행 카드)에 반영한다. 지미 탭이 아니면 아무 것도 하지 않는다. */
+    private fun updateJimiViews(job: JimiJob) {
+        val bar = jimiBar ?: return
+        if (bar.isIndeterminate) return
+        bar.progress = job.barPercent
+        bar.progressTintList = ColorStateList.valueOf(statusColor(job.status))
+        jimiCountText?.text = UploadProgress.countPercent(job.done, job.total)
+        jimiStateText?.text = jimiStateLine(job)
+        jimiNoteText?.text = UploadProgress.statusNote(job.status, job.updatedAt, job.error)
+    }
+
+    private fun startJimiPolling() {
+        pollHandler.removeCallbacks(pollRunnable)
+        pollHandler.postDelayed(pollRunnable, JIMI_POLL_MS)
     }
 
     // ---------------------------------------------------------------- 지미 작업
@@ -612,42 +883,202 @@ class MainActivity : Activity() {
             toast("보낼 사진이 없습니다")
             return
         }
-        runTask("썸네일 준비 중… (${list.size}장)", onDone = { showJimiScreen() }) {
-            val client = JimiClient(prefs.serverUrl, prefs.apiToken)
-            val sid = client.createSession("${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE}")
-            var sent = 0
-            var done = 0
-            for (batch in list.chunked(8)) {
-                val items = batch.mapNotNull { ThumbnailBuilder.build(applicationContext, it) }
-                sent += client.uploadPhotos(sid, items)
-                done += batch.size
-                postStatus("지미에게 보내는 중… $done/${list.size}")
-            }
-            prefs.sessionId = sid
-            "지미에게 ${sent}장 보냈습니다.\n잠시 뒤 '정리안 불러오기'를 눌러 주세요.\n세션: $sid"
+        if (JimiUploadService.running) {
+            toast("이미 지미에게 보내는 중입니다. 위 진행률을 봐 주세요.")
+            return
+        }
+        askNotificationPermissionIfNeeded()
+        val ids = list.map { it.id }.toLongArray()
+        val prev = jobStore.load()
+        jobStore.save(
+            prev.copy(
+                status = UploadStatus.UPLOADING,
+                total = list.size,
+                done = 0,
+                failed = 0,
+                error = null,
+                planTotal = 0,
+                planFolders = 0,
+                planSummary = "",
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        try {
+            JimiUploadService.start(this, ids)
+        } catch (e: Exception) {
+            jobStore.save(
+                jobStore.load().copy(
+                    status = UploadStatus.FAILED,
+                    error = "백그라운드 업로드를 시작하지 못했습니다: ${e.message}",
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            toast("업로드를 시작하지 못했습니다: ${e.message}")
+            showJimiScreen()
+            return
+        }
+        status("지미에게 보내기 시작… 화면을 나가도 계속됩니다.")
+        if (currentTab != TAB_JIMI) {
+            currentTab = TAB_JIMI
+            rebuildScreen()
+        } else {
+            showJimiScreen()
+        }
+        startJimiPolling()
+    }
+
+    private fun resumeJimiUpload() {
+        if (!ensureServerReady()) return
+        if (JimiUploadService.running) {
+            toast("이미 지미에게 보내는 중입니다.")
+            return
+        }
+        val ids = jobStore.jobIds()
+        if (ids.isEmpty()) {
+            toast("이어서 보낼 사진 목록이 없습니다. 처음부터 다시 보내 주세요.")
+            return
+        }
+        askNotificationPermissionIfNeeded()
+        try {
+            JimiUploadService.start(this, ids.toLongArray())
+            status("${jobStore.load().done}장 다음부터 이어서 보냅니다…")
+            startJimiPolling()
+        } catch (e: Exception) {
+            toast("이어서 시작하지 못했습니다: ${e.message}")
         }
     }
 
+    private fun cancelJimiUpload() {
+        val job = jobStore.load()
+        AlertDialog.Builder(this)
+            .setTitle("업로드를 취소할까요?")
+            .setMessage("지금까지 보낸 ${job.done}장은 서버에 남습니다. 나머지 ${(job.total - job.done).coerceAtLeast(0)}장은 보내지 않습니다.")
+            .setPositiveButton("취소하기") { _, _ ->
+                JimiUploadService.cancel(this)
+                toast("업로드를 취소했습니다")
+            }
+            .setNegativeButton("계속 보내기", null)
+            .show()
+    }
+
+    private fun askNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+    }
+
+    /** '정리안 불러오기' — 서버에서 지미 정리안을 확인하고 화면 상태를 갱신한다. */
     private fun jimiFetchPlan() {
         if (!ensureServerReady()) return
-        val sid = prefs.sessionId
+        checkJimiProgress(silent = false, showSpinner = true)
+    }
+
+    private fun checkJimiProgress(silent: Boolean, showSpinner: Boolean) {
+        val job = jobStore.load()
+        val sid = job.sessionId ?: prefs.sessionId
         if (sid.isNullOrBlank()) {
-            toast("먼저 '지미에게 정리 맡기기'를 눌러 주세요")
+            if (!silent) toast("먼저 '지미에게 정리 맡기기'를 눌러 주세요")
             return
         }
-        runTask("지미 정리안을 확인하는 중…", onDone = { showJimiScreen() }) {
-            val client = JimiClient(prefs.serverUrl, prefs.apiToken)
-            val res = client.fetchPlan(sid)
-            if (res == null) {
-                "아직 지미 정리안이 없습니다. 지미가 확인하는 데 시간이 걸릴 수 있습니다.\n조금 뒤 다시 '정리안 불러오기'를 눌러 주세요."
-            } else {
-                prefs.lastPlanJson = res.second
-                val p = res.first
-                "정리안 도착: ${p.items.size}장\n옮김 ${p.countAction("move")} · 지움 ${p.countAction("delete")} · 드라이브 ${p.driveTargets().size}\n" +
-                    p.countByFolder().entries.joinToString(", ") { "${it.key} ${it.value}" } +
-                    "\n\n${p.summary}"
-            }
+        if (job.isUploading) {
+            if (!silent) toast("아직 업로드 중입니다 · ${UploadProgress.uploadLabel(job.done, job.total)}")
+            updateJimiViews(job)
+            return
         }
+        if (checkingJimi) return
+        if (prefs.apiToken.isBlank()) {
+            if (!silent) toast("설정에서 API 토큰을 넣어 주세요")
+            return
+        }
+        checkingJimi = true
+        if (showSpinner) {
+            progress.visibility = View.VISIBLE
+            jimiBar?.isIndeterminate = true
+            jimiStateText?.text = "서버에서 지미 정리안 확인 중…"
+            jimiNoteText?.text = "잠시만 기다려 주세요."
+            status("서버에서 지미 정리안 확인 중…")
+        }
+        Thread {
+            var updated: JimiJob? = null
+            var msg: String
+            var arrived = false
+            try {
+                val client = JimiClient(prefs.serverUrl, prefs.apiToken)
+                val info = client.sessionInfo(sid)
+                val now = System.currentTimeMillis()
+                val count = info?.photoCount ?: job.total
+                if (info == null) {
+                    msg = "세션을 찾지 못했습니다. 서버 썸네일을 지웠거나 서버 주소가 다를 수 있습니다."
+                } else if (info.planReady) {
+                    val res = client.fetchPlan(sid)
+                    if (res == null) {
+                        updated = job.copy(
+                            status = UploadStatus.WAITING_JIMI, lastCheckAt = now,
+                            serverCount = count, updatedAt = now
+                        )
+                        msg = UploadProgress.waitingLabel(count, now)
+                    } else {
+                        prefs.lastPlanJson = res.second
+                        val p = res.first
+                        arrived = job.status != UploadStatus.READY
+                        updated = job.copy(
+                            status = UploadStatus.READY,
+                            planTotal = p.items.size,
+                            planFolders = p.countByFolder().size,
+                            planSummary = p.summary,
+                            serverCount = count,
+                            lastCheckAt = now,
+                            error = null,
+                            updatedAt = now
+                        )
+                        msg = UploadProgress.readyLabel(p.items.size, p.countByFolder().size)
+                    }
+                } else {
+                    updated = job.copy(
+                        status = UploadStatus.WAITING_JIMI, lastCheckAt = now,
+                        serverCount = count, updatedAt = now
+                    )
+                    msg = UploadProgress.waitingLabel(count, now)
+                }
+            } catch (e: Exception) {
+                msg = "지미 정리안 확인 실패: ${e.message ?: e.javaClass.simpleName}"
+            }
+            runOnUiThread {
+                checkingJimi = false
+                progress.visibility = View.GONE
+                jimiBar?.isIndeterminate = false
+                updated?.let { jobStore.save(it) }
+                status(msg)
+                if (arrived) {
+                    toast("정리안 도착! ${jobStore.load().planFolders}개 폴더로 분류했습니다")
+                    showJimiScreen()
+                } else {
+                    updateJimiViews(jobStore.load())
+                }
+            }
+        }.start()
+    }
+
+    private fun jimiPreviewPlan() {
+        val plan = currentPlan()
+        if (plan == null || plan.items.isEmpty()) {
+            toast("먼저 정리안을 불러와 주세요")
+            return
+        }
+        val folders = plan.countByFolder().entries.sortedByDescending { it.value }
+        val sb = StringBuilder()
+        sb.append("대상 ${plan.items.size}장 · 옮김 ${plan.countAction("move")} · 지움 ${plan.countAction("delete")}")
+        sb.append(" · 드라이브 ${plan.driveTargets().size}\n\n")
+        for ((folder, count) in folders) {
+            sb.append("· $folder  ${count}장\n")
+        }
+        if (plan.summary.isNotBlank()) sb.append("\n").append(plan.summary)
+        AlertDialog.Builder(this)
+            .setTitle("정리안 미리보기")
+            .setMessage(sb.toString().trim())
+            .setPositiveButton("SD 카드에 적용") { _, _ -> jimiApplyPlan() }
+            .setNegativeButton("닫기", null)
+            .show()
     }
 
     private fun jimiApplyPlan() {
@@ -667,25 +1098,62 @@ class MainActivity : Activity() {
             toast("정리안이 비어 있습니다")
             return
         }
+        if (busy) {
+            toast("지금 다른 작업 중입니다. 잠시만 기다려 주세요.")
+            return
+        }
         val byId = photos.associateBy { it.id.toString() }
         val treeUri = Uri.parse(tree)
-        val sid = prefs.sessionId
+        val sid = prefs.sessionId ?: jobStore.load().sessionId
+        val total = plan.items.size
+        busy = true
 
-        runTask("정리안을 적용하는 중…", onDone = { msg ->
-            status(msg)
-            if (pendingDelete.isNotEmpty()) {
-                deleteWithSystem(pendingDelete, pendingDeleteMsg)
-            } else {
-                val post = pendingPost
-                pendingPost = null
-                post?.invoke()
-                showJimiScreen()
-            }
-        }) {
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#2563EB"))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
+        }
+        val countText = TextView(this).apply {
+            text = UploadProgress.copyLabel(0, total)
+            textSize = 22f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0B1220"))
+            setPadding(0, dp(10), 0, dp(2))
+        }
+        val nowText = TextView(this).apply {
+            text = "폴더를 만드는 중…"
+            textSize = 16f
+            setTextColor(Color.parseColor("#334155"))
+        }
+        val hint = TextView(this).apply {
+            text = "복사가 끝난 사진만 확인 후 지웁니다. 원본은 지금 지우지 않습니다."
+            textSize = 14f
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(0, dp(8), 0, 0)
+        }
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+            addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18)))
+            addView(countText)
+            addView(nowText)
+            addView(hint)
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("SD 카드에 적용 중")
+            .setView(view)
+            .setCancelable(false)
+            .create()
+        applyDialog = dlg
+        dlg.show()
+
+        Thread {
             val store = SdCardStore(applicationContext, treeUri)
             val toDelete = ArrayList<PhotoInfo>()
             var moved = 0
             var failed = 0
+            var lastFolder = ""
             for ((i, item) in plan.items.withIndex()) {
                 val p = byId[item.photoId]
                 if (p == null) {
@@ -695,6 +1163,7 @@ class MainActivity : Activity() {
                 when (item.action) {
                     "move", "drive" -> {
                         val folder = item.folder.ifBlank { "일상" }
+                        lastFolder = folder
                         if (store.copyPhoto(p, folder) != null) {
                             moved++
                             toDelete.add(p)
@@ -705,7 +1174,14 @@ class MainActivity : Activity() {
                     "delete" -> toDelete.add(p)
                     else -> { /* keep */ }
                 }
-                postStatus("적용 중… ${i + 1}/${plan.items.size} — ${item.folder.ifBlank { item.action }}")
+                val done = i + 1
+                if (done % 2 == 0 || done == total) {
+                    runOnUiThread {
+                        bar.progress = UploadProgress.percent(done, total)
+                        countText.text = UploadProgress.copyLabel(done, total)
+                        nowText.text = "지금: ${lastFolder.ifBlank { item.action }}"
+                    }
+                }
             }
             pendingDelete = toDelete
             pendingDeleteMsg = "SD 카드로 ${moved}장 옮김 · 원본 ${toDelete.size}장 정리" +
@@ -718,10 +1194,32 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            pendingDeleteMsg
-        }
+            val msg = pendingDeleteMsg
+            runOnUiThread {
+                busy = false
+                applyDialog?.dismiss()
+                applyDialog = null
+                val job = jobStore.load()
+                jobStore.save(
+                    job.copy(
+                        status = UploadStatus.APPLIED,
+                        done = moved,
+                        planSummary = msg,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                status(msg)
+                if (pendingDelete.isNotEmpty()) {
+                    deleteWithSystem(pendingDelete, msg)
+                } else {
+                    val post = pendingPost
+                    pendingPost = null
+                    post?.invoke()
+                    showJimiScreen()
+                }
+            }
+        }.start()
     }
-
     private fun jimiDeleteSession() {
         if (!ensureServerReady()) return
         val sid = prefs.sessionId ?: return
@@ -733,6 +1231,7 @@ class MainActivity : Activity() {
                     JimiClient(prefs.serverUrl, prefs.apiToken).deleteSession(sid)
                     prefs.sessionId = null
                     prefs.lastPlanJson = null
+                    jobStore.clear()
                     "서버에서 세션을 지웠습니다"
                 }
             }
