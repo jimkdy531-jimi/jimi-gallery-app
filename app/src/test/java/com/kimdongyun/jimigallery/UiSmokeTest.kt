@@ -56,6 +56,23 @@ class UiSmokeTest {
         controller.pause().stop().destroy()
     }
 
+    /** v1.0.4: 서버 연결·서버 썸네일 정리는 '지미' 탭이 아니라 '설정' 화면에 있다. */
+    @Test
+    fun settingsHoldsServerTools() {
+        val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        val activity = controller.get()
+        val root = activity.window.decorView.findViewById<View>(android.R.id.content) as ViewGroup
+        val texts = ArrayList<String>()
+        fun walk(v: View) {
+            if (v is TextView && v.visibility == View.VISIBLE) v.text?.toString()?.let { texts.add(it) }
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(root)
+        assertTrue("연결 테스트가 설정에 있어야 합니다: $texts", texts.any { it == "연결 테스트" })
+        assertTrue("서버 썸네일 지우기가 설정에 있어야 합니다: $texts", texts.any { it == "서버 썸네일 지우기" })
+        controller.pause().stop().destroy()
+    }
+
     @Test
     fun photoActivityWithUnknownIdDoesNotCrash() {
         val ctx = org.robolectric.RuntimeEnvironment.getApplication()

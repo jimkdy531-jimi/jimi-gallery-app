@@ -176,10 +176,9 @@ object UploadProgress {
         UploadStatus.WAITING_JIMI -> {
             val base = "지미가 썸네일을 보고 폴더 분류표를 만드는 중입니다. 이 화면에서 자동으로 확인합니다."
             if (error.isNullOrBlank()) base else "$base\n※ $error"
-        }
-        UploadStatus.READY -> "아래 '지미 정리안'에서 미리보기 → 'SD 카드에 적용'을 누르면 됩니다."
+        }        UploadStatus.READY -> "아래 'SD 카드에 적용'을 누르면 됩니다. SD 카드에 이미 있는 사진은 복사 없이 폴더만 옮깁니다."
         UploadStatus.APPLIED -> {
-            val base = "정리가 끝났습니다. 원본을 지우려면 '원본 정리(삭제 확인창)'를 눌러 주세요."
+            val base = "정리가 끝났습니다. 남은 원본이 있으면 '남은 옛날 원본 정리하기'를 눌러 주세요."
             if (error.isNullOrBlank()) base else "$base\n※ $error"
         }
         UploadStatus.FAILED -> error?.takeIf { it.isNotBlank() } ?: "작업이 중단되었습니다. '이어서 업로드'를 눌러 주세요."

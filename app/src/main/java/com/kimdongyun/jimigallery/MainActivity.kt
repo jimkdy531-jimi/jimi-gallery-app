@@ -615,6 +615,11 @@ class MainActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- tab 4: 지미
+    /**
+     * '지미' 탭 — 한 번에 1단계만.
+     * 맨 위 카드에 지금 상태에서 할 일 한 가지(필요할 때만 보조 하나)만 크게 보여 준다.
+     * 서버 연결·서버 썸네일 정리 같은 설정성 기능은 '설정' 화면으로 옮겼다(v1.0.4).
+     */
     private fun showJimiScreen() {
         content.removeAllViews()
         adapter = null
@@ -632,80 +637,70 @@ class MainActivity : Activity() {
 
         val job = jobStore.load()
         lastJimiStatus = job.status
-        box.addView(progressCard(job))
 
-        // 복사가 백그라운드에서 끝나고 지울 원본이 남아 있으면, 앱을 다시 열었을 때 바로 보이게 한다.
-        val pendingIds = jobStore.pendingDeleteIds()
-        if (pendingIds.isNotEmpty()) {
-            box.addView(card(
-                "원본 정리 — SD 카드 복사 완료",
-                "SD 카드로 정리가 끝난 사진의 폰·옛 폴더 원본 ${pendingIds.size}장을 지울 수 있습니다.\n" +
-                    "확인창에서 '허용'을 누르면 지웁니다. 한 번에 800장씩 나눠 확인하고, " +
-                    "이미 지운 사진은 빼고 진행합니다.",
-                listOf("원본 정리 (삭제 확인창) (${pendingIds.size}장)" to { startPendingDelete() })
-            ))
+        // 서버가 아직 연결되지 않았을 때만 맨 위에 한 줄로 알린다.
+        if (prefs.apiToken.isBlank()) {
+            box.addView(serverNeededBanner())
         }
 
-        val tokenSet = prefs.apiToken.isNotBlank()
-        box.addView(card(
-            "서버 연결",
-            "주소: ${prefs.serverUrl}\n토큰: " + if (tokenSet) "설정됨 ✓" else "없음 — 설정에서 넣어 주세요",
-            listOf(
-                "연결 확인" to { checkServer() },
-                "설정 열기" to { startActivity(Intent(this, SettingsActivity::class.java)) }
-            )
-        ))
+        box.addView(jimiHeroCard(job))
 
         val important = photos.filter { prefs.isImportant(it.id) }
-        val target = if (bucketFilter != null || filterIndex != 0) filtered else photos
-        box.addView(card(
-            "지미에게 정리 맡기기",
-            "썸네일(긴 변 640px, 30~60KB)과 사진 정보만 서울 서버로 보냅니다. 원본은 보내지 않습니다.\n" +
-                "보내는 동안 앱을 나가거나 화면을 꺼도 계속되고, 위 진행률과 알림창에서 확인할 수 있습니다.\n" +
-                "보낼 사진: ${target.size}장",
-            listOf(
-                "지미에게 정리 맡기기 (${target.size}장)" to { jimiUpload(target) },
-                "중요 ★ 사진만 (${important.size}장)" to { jimiUpload(important) }
-            )
-        ))
-
-        box.addView(planCard(job))
-
-        box.addView(card(
-            "중요 사진 드라이브 백업",
-            "중요 ★ 표시한 사진: ${important.size}장\n" +
-                "① 지미에게 맡기기: 고화질 원본을 서울 서버 대기열에 올리면 지미가 구글 드라이브 폴더로 옮겨 둡니다.\n" +
-                "② 드라이브 앱으로 보내기: 폰의 드라이브 앱으로 바로 공유합니다.",
-            listOf(
-                "지미에게 드라이브 백업" to { jimiQueueDrive(important) },
-                "드라이브 앱으로 보내기" to { sendToDriveApp(important) }
-            )
-        ))
-
-        val sid = prefs.sessionId ?: job.sessionId
-        if (sid != null) {
-            box.addView(card(
-                "세션 정리",
-                "세션: $sid\n정리가 끝났으면 서버의 썸네일을 지워 개인정보를 남기지 않습니다.",
-                listOf("서버 썸네일 지우기" to { jimiDeleteSession() })
-            ))
-        }
+        box.addView(if (important.isEmpty()) collapsedDriveRow() else driveCard(important))
 
         box.addView(card(
             "이렇게 쓰면 됩니다",
-            "1) 사진 탭에서 사진을 봅니다.\n" +
-                "2) '지미' 탭 → 지미에게 정리 맡기기 (앱을 나가도 계속됩니다)\n" +
-                "3) 진행률이 100%가 되면 지미가 분류표를 만듭니다. 이 화면에서 자동 확인합니다.\n" +
-                "4) '정리안 도착!' → 미리보기 → 'SD 카드에 적용' → 앱을 나가도 끝까지 정리합니다.\n" +
-                "   SD 카드에 이미 있는 사진은 복사하지 않고 폴더만 옮깁니다.\n" +
-                "5) 'SD 카드 복사 완료' → '원본 정리'로 폰 원본을 지웁니다\n" +
-                "6) '서버 썸네일 지우기'로 마무리",
+            "위 카드의 버튼만 순서대로 누르면 됩니다.\n" +
+                "사진 보내기 → (지미가 정리안 작성) → SD 카드에 적용 → 남은 원본 정리\n" +
+                "보내기와 적용 모두 앱을 나가거나 화면을 꺼도 계속됩니다. " +
+                "SD 카드에 이미 있는 사진은 복사하지 않고 폴더만 옮깁니다.",
             emptyList()
         ))
     }
 
-    /** 지미 탭 맨 위의 진행률 카드. 어떤 상태에서도 항상 보인다. */
-    private fun progressCard(job: JimiJob): LinearLayout {
+    /** 서버 주소·토큰이 없을 때의 한 줄 안내(평상시에는 보이지 않는다). */
+    private fun serverNeededBanner(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(8), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FEF3C7"))
+                cornerRadius = dp(12).toFloat()
+            }
+        }
+        row.addView(TextView(this).apply {
+            text = "서버 연결 필요 — 설정에서 서버 주소와 API 토큰을 넣어 주세요"
+            textSize = 16f
+            setTextColor(Color.parseColor("#92400E"))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(smallButton("설정 열기") { openSettings() })
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.setMargins(0, dp(6), 0, dp(2))
+        row.layoutParams = lp
+        return row
+    }
+
+    private fun openSettings() = startActivity(Intent(this, SettingsActivity::class.java))
+
+    /** 보낼 사진: 화면에서 폴더·필터를 골랐으면 그 목록, 아니면 전체. */
+    private fun uploadTarget(): List<PhotoInfo> =
+        if (bucketFilter != null || filterIndex != 0) filtered else photos
+
+    /**
+     * 지미 탭의 메인 카드. 상태마다 '지금 할 일' 한 가지(필요하면 보조 하나)만 보여 준다.
+     * - IDLE: 지미에게 정리 맡기기
+     * - UPLOADING: 진행률 + 업로드 취소
+     * - WAITING_JIMI: 지미가 올려 둔 정리안 확인
+     * - READY: 정리안 요약 + SD 카드에 적용 (보조: 미리보기)
+     * - APPLYING: 진행률·현재 폴더 + 적용 중단
+     * - APPLIED(원본 남음): 남은 옛날 원본 정리하기
+     * - APPLIED(남은 원본 없음): 새로 정리 맡기기
+     * - FAILED: 오류 사유 + 이어서 하기 / 처음부터 다시 하기
+     */
+    private fun jimiHeroCard(job: JimiJob): LinearLayout {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -722,8 +717,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         head.addView(TextView(this).apply {
-            text = "진행 상황"
-            textSize = 20f
+            text = "지미 정리"
+            textSize = 21f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.parseColor("#0B1220"))
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -739,32 +734,37 @@ class MainActivity : Activity() {
         })
         box.addView(head)
 
-        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = job.barPercent
-            progressTintList = ColorStateList.valueOf(statusColor(job.status))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
-        }
-        val barLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18))
-        barLp.topMargin = dp(10)
-        box.addView(bar, barLp)
-        jimiBar = bar
+        val showProgress = job.status == UploadStatus.UPLOADING ||
+            job.status == UploadStatus.APPLYING ||
+            (job.status == UploadStatus.FAILED && job.total > 0)
+        if (showProgress) {
+            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = job.barPercent
+                progressTintList = ColorStateList.valueOf(statusColor(job.status))
+                progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
+            }
+            val barLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18))
+            barLp.topMargin = dp(10)
+            box.addView(bar, barLp)
+            jimiBar = bar
 
-        val count = TextView(this).apply {
-            text = UploadProgress.countPercent(job.done, job.total)
-            textSize = 26f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#0B1220"))
-            setPadding(0, dp(8), 0, 0)
+            val count = TextView(this).apply {
+                text = UploadProgress.countPercent(job.done, job.total)
+                textSize = 26f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.parseColor("#0B1220"))
+                setPadding(0, dp(8), 0, 0)
+            }
+            box.addView(count)
+            jimiCountText = count
         }
-        box.addView(count)
-        jimiCountText = count
 
         val state = TextView(this).apply {
             text = jimiStateLine(job)
             textSize = 17f
             setTextColor(Color.parseColor("#1E3A8A"))
-            setPadding(0, dp(2), 0, 0)
+            setPadding(0, if (showProgress) dp(2) else dp(8), 0, 0)
         }
         box.addView(state)
         jimiStateText = state
@@ -778,12 +778,51 @@ class MainActivity : Activity() {
         box.addView(note)
         jimiNoteText = note
 
-        for ((label, action) in progressButtons(job)) {
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            lp.topMargin = dp(6)
-            box.addView(button(label, action), lp)
+        val pending = jobStore.pendingDeleteIds()
+        when (job.status) {
+            UploadStatus.IDLE -> {
+                val target = uploadTarget()
+                box.addView(bodyText(
+                    "썸네일(긴 변 640px, 30~60KB)과 사진 정보만 서울 서버로 보냅니다. 원본은 보내지 않습니다.\n" +
+                        "보낼 사진: ${target.size}장"
+                ))
+                box.addView(mainAction("지미에게 정리 맡기기 (${target.size}장)") { jimiUpload(target) })
+            }
+            UploadStatus.UPLOADING -> {
+                box.addView(mainAction("업로드 취소") { cancelJimiUpload() })
+            }
+            UploadStatus.WAITING_JIMI -> {
+                box.addView(bodyText("지미가 알아서 확인하고 정리안을 올려 둡니다. 이 화면에서도 자동으로 확인합니다."))
+                box.addView(secondaryAction("정리안 지금 확인") { jimiFetchPlan() })
+            }
+            UploadStatus.READY -> {
+                planPreviewLines()?.let { box.addView(bodyText(it)) }
+                box.addView(mainAction("SD 카드에 적용") { jimiApplyPlan() })
+                box.addView(secondaryAction("미리보기") { jimiPreviewPlan() })
+            }
+            UploadStatus.APPLYING -> {
+                box.addView(mainAction("적용 중단") { cancelApply() })
+            }
+            UploadStatus.APPLIED -> {
+                if (pending.isNotEmpty()) {
+                    box.addView(bodyText("SD 카드로 정리된 사진의 폰·옛 폴더 원본 ${pending.size}장이 남아 있습니다.\n" +
+                        "확인창에서 '허용'을 누르면 지웁니다. 800장씩 나눠 확인합니다."))
+                    box.addView(mainAction("남은 옛날 원본 정리하기 (${pending.size}장)") { startPendingDelete() })
+                } else {
+                    box.addView(bodyText("SD 카드로 정리가 모두 끝났습니다. 지울 원본도 남아 있지 않습니다."))
+                    box.addView(mainAction("새로 정리 맡기기") { jimiUpload(uploadTarget()) })
+                }
+            }
+            UploadStatus.FAILED -> {
+                if (job.isApplyOp) {
+                    box.addView(mainAction("이어서 하기") { jimiApplyPlan() })
+                } else if (UploadProgress.canResume(job.status, job.done, job.total)) {
+                    box.addView(mainAction("이어서 하기") { resumeJimiUpload() })
+                    box.addView(secondaryAction("처음부터 다시 하기") { jimiUpload(uploadTarget()) })
+                } else {
+                    box.addView(mainAction("처음부터 다시 하기") { jimiUpload(uploadTarget()) })
+                }
+            }
         }
 
         val wrapLp = LinearLayout.LayoutParams(
@@ -793,6 +832,84 @@ class MainActivity : Activity() {
         wrap.addView(box, wrapLp)
         return wrap
     }
+
+    /** 큰 메인 버튼 — 지금 할 일 하나. */
+    private fun mainAction(text: String, onClick: () -> Unit): Button = Button(this).apply {
+        this.text = text
+        textSize = 19f
+        isAllCaps = false
+        minHeight = dp(62)
+        setTypeface(typeface, Typeface.BOLD)
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) }
+    }
+
+    /** 보조 버튼 — 있어도 그만인 확인용. */
+    private fun secondaryAction(text: String, onClick: () -> Unit): Button = Button(this).apply {
+        this.text = text
+        textSize = 16f
+        isAllCaps = false
+        minHeight = dp(46)
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) }
+    }
+
+    private fun bodyText(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 16f
+        setTextColor(Color.parseColor("#334155"))
+        setPadding(0, dp(8), 0, 0)
+    }
+
+    /** READY 상태에서 정리안 요약(폴더별 장수 상위 5개)을 한눈에. */
+    private fun planPreviewLines(): String? {
+        val plan = currentPlan() ?: return null
+        if (plan.items.isEmpty()) return null
+        val folders = plan.countByFolder().entries.sortedByDescending { it.value }
+        val shown = folders.take(5).joinToString(" · ") { "${it.key} ${it.value}" }
+        val more = if (folders.size > 5) " 외 ${folders.size - 5}개 폴더" else ""
+        return "대상 ${plan.items.size}장 · 폴더 ${folders.size}개\n$shown$more"
+    }
+
+    /** 중요 ★ 사진이 없을 때는 드라이브 백업 카드를 한 줄로 접어 둔다. */
+    private fun collapsedDriveRow(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), Color.parseColor("#E2E8F0"))
+            }
+        }
+        row.addView(TextView(this).apply {
+            text = "중요 ★ 사진 드라이브 백업 — ★ 표시한 사진이 없습니다"
+            textSize = 15f
+            setTextColor(Color.parseColor("#475569"))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.setMargins(0, dp(6), 0, dp(6))
+        row.layoutParams = lp
+        return row
+    }
+
+    private fun driveCard(important: List<PhotoInfo>): LinearLayout = card(
+        "중요 사진 드라이브 백업",
+        "중요 ★ 표시한 사진: ${important.size}장\n" +
+            "① 지미에게 맡기기: 고화질 원본을 서울 서버 대기열에 올리면 지미가 구글 드라이브 폴더로 옮겨 둡니다.\n" +
+            "② 드라이브 앱으로 보내기: 폰의 드라이브 앱으로 바로 공유합니다.",
+        listOf(
+            "지미에게 드라이브 백업" to { jimiQueueDrive(important) },
+            "드라이브 앱으로 보내기" to { sendToDriveApp(important) }
+        )
+    )
 
     private fun jimiStateLine(job: JimiJob): String = when (job.status) {
         UploadStatus.IDLE -> "아직 보낸 작업이 없습니다"
@@ -813,83 +930,6 @@ class MainActivity : Activity() {
             job.isApplyOp -> "복사 중단 · ${UploadProgress.countPercent(job.done, job.total)}"
             else -> UploadProgress.failedLabel(job.done, job.total)
         }
-    }
-
-    private fun progressButtons(job: JimiJob): List<Pair<String, () -> Unit>> {
-        val out = ArrayList<Pair<String, () -> Unit>>()
-        when (job.status) {
-            UploadStatus.UPLOADING -> {
-                out.add("업로드 취소" to { cancelJimiUpload() })
-                out.add("지금 진행률 새로 읽기" to {
-                    syncJimiViews()
-                    toast("진행률을 다시 읽었습니다")
-                })
-            }
-            UploadStatus.APPLYING -> {
-                out.add("복사 멈추기" to { cancelApply() })
-                out.add("지금 진행률 새로 읽기" to {
-                    syncJimiViews()
-                    toast("진행률을 다시 읽었습니다")
-                })
-            }
-            UploadStatus.FAILED -> {
-                if (job.isApplyOp) {
-                    out.add("SD 카드에 적용 다시 (이어서)" to { jimiApplyPlan() })
-                } else {
-                    if (UploadProgress.canResume(job.status, job.done, job.total)) {
-                        out.add("이어서 업로드 (${job.done}장 다음부터)" to { resumeJimiUpload() })
-                    }
-                    out.add("처음부터 다시 보내기" to {
-                        jimiUpload(if (bucketFilter != null || filterIndex != 0) filtered else photos)
-                    })
-                }
-            }
-            UploadStatus.WAITING_JIMI -> out.add("지미 정리안 지금 확인" to { jimiFetchPlan() })
-            UploadStatus.READY -> {
-                out.add("정리안 미리보기" to { jimiPreviewPlan() })
-                out.add("SD 카드에 적용" to { jimiApplyPlan() })
-            }
-            UploadStatus.APPLIED -> {
-                if (jobStore.pendingDeleteIds().isNotEmpty()) {
-                    out.add("원본 정리 (삭제 확인창)" to { startPendingDelete() })
-                }
-                out.add("정리안 다시 보기" to { jimiPreviewPlan() })
-            }
-            UploadStatus.IDLE -> {}
-        }
-        return out
-    }
-
-    private fun planCard(job: JimiJob): LinearLayout {
-        val plan = currentPlan()
-        val sid = job.sessionId ?: prefs.sessionId
-        val body: String = when {
-            plan != null && plan.items.isNotEmpty() -> {
-                val folders = plan.countByFolder()
-                UploadProgress.readyLabel(
-                    if (job.planTotal > 0) job.planTotal else plan.items.size,
-                    folders.size
-                ) +
-                    "\n\n대상 ${plan.items.size}장 · 옮김 ${plan.countAction("move")} · 지움 ${plan.countAction("delete")} · 드라이브 ${plan.driveTargets().size}" +
-                    "\n폴더: " + folders.entries.joinToString(", ") { "${it.key} ${it.value}" } +
-                    (if (plan.summary.isNotBlank()) "\n\n${plan.summary}" else "")
-            }
-            job.status == UploadStatus.WAITING_JIMI -> {
-                UploadProgress.waitingLabel(
-                    if (job.serverCount > 0) job.serverCount else job.total,
-                    job.lastCheckAt
-                ) + "\n지미가 분류표를 올리면 '정리안 도착!'으로 바뀌고 미리보기·적용 버튼이 켜집니다."
-            }
-            sid == null -> "아직 보낸 세션이 없습니다. 먼저 '지미에게 정리 맡기기'를 눌러 주세요."
-            else -> "정리안을 아직 받지 못했습니다. '정리안 불러오기'를 눌러 확인해 주세요.\n세션: $sid"
-        }
-        val buttons = ArrayList<Pair<String, () -> Unit>>()
-        buttons.add("정리안 불러오기" to { jimiFetchPlan() })
-        if (plan != null && plan.items.isNotEmpty()) {
-            buttons.add("정리안 미리보기" to { jimiPreviewPlan() })
-        }
-        buttons.add("SD 카드에 적용" to { jimiApplyPlan() })
-        return card("지미 정리안", body, buttons)
     }
 
     private fun currentPlan(): Plan? =
@@ -1048,7 +1088,7 @@ class MainActivity : Activity() {
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
     }
 
-    /** '정리안 불러오기' — 서버에서 지미 정리안을 확인하고 화면 상태를 갱신한다. */
+    /** '정리안 지금 확인' — 서버에서 지미 정리안을 확인하고 화면 상태를 갱신한다. */
     private fun jimiFetchPlan() {
         if (!ensureServerReady()) return
         checkJimiProgress(silent = false, showSpinner = true)
@@ -1268,25 +1308,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun jimiDeleteSession() {
-        if (!ensureServerReady()) return
-        val sid = prefs.sessionId ?: return
-        AlertDialog.Builder(this)
-            .setTitle("서버 썸네일 지우기")
-            .setMessage("서울 서버에 올린 썸네일과 사진 정보를 지웁니다. 폰 사진은 그대로입니다.")
-            .setPositiveButton("지우기") { _, _ ->
-                runTask("서버 썸네일을 지우는 중…", onDone = { showJimiScreen() }) {
-                    JimiClient(prefs.serverUrl, prefs.apiToken).deleteSession(sid)
-                    prefs.sessionId = null
-                    prefs.lastPlanJson = null
-                    jobStore.clear()
-                    "서버에서 세션을 지웠습니다"
-                }
-            }
-            .setNegativeButton("취소", null)
-            .show()
-    }
-
     private fun jimiQueueDrive(list: List<PhotoInfo>) {
         if (!ensureServerReady()) return
         if (list.isEmpty()) {
@@ -1406,17 +1427,18 @@ class MainActivity : Activity() {
         }
         if (!ensureWritable(tree)) return
         val treeUri = Uri.parse(tree)
-        var copied = emptyList<PhotoInfo>()
+        var toDelete = emptyList<PhotoInfo>()
         runTask("SD 카드로 정리하는 중… (${list.size}장)", onDone = { msg ->
             status(msg)
-            if (copied.isNotEmpty()) {
-                deleteWithSystem(copied, msg)
+            if (toDelete.isNotEmpty()) {
+                deleteWithSystem(toDelete, msg)
             } else {
                 showPhotosScreen()
             }
         }) {
             val store = SdCardStore(applicationContext, treeUri)
-            val done = ArrayList<PhotoInfo>()
+            val deletable = ArrayList<PhotoInfo>()
+            var doneCount = 0
             var movedInSd = 0
             var copiedCount = 0
             var already = 0
@@ -1425,15 +1447,18 @@ class MainActivity : Activity() {
                 val folder = folderFor(p)
                 val res = store.applyPhoto(p, folder)
                 when (res.outcome) {
-                    SdCardStore.Outcome.MOVED_IN_SD -> { movedInSd++; done.add(p) }
-                    SdCardStore.Outcome.COPIED -> { copiedCount++; done.add(p) }
-                    SdCardStore.Outcome.ALREADY_THERE -> { already++; done.add(p) }
+                    SdCardStore.Outcome.MOVED_IN_SD -> movedInSd++
+                    SdCardStore.Outcome.COPIED -> copiedCount++
+                    SdCardStore.Outcome.ALREADY_THERE -> already++
                     SdCardStore.Outcome.FAILED -> fail++
                 }
+                if (res.outcome != SdCardStore.Outcome.FAILED) doneCount++
+                // 같은 SD 카드 안에서 옮긴 사진은 원본이 곧 그 파일이라 지우면 안 된다.
+                if (res.deleteOriginal) deletable.add(p)
                 postStatus("SD 카드로 정리하는 중… ${i + 1}/${list.size} — $folder")
             }
-            copied = done
-            "SD 카드로 ${done.size}장 정리 완료 (바로 옮김 ${movedInSd} · 복사 ${copiedCount} · 이미 있음 ${already})" +
+            toDelete = deletable
+            "SD 카드로 ${doneCount}장 정리 완료 (바로 옮김 ${movedInSd} · 복사 ${copiedCount} · 이미 있음 ${already})" +
                 (if (fail > 0) " · ${fail}장 실패" else "")
         }
     }
@@ -1583,15 +1608,6 @@ class MainActivity : Activity() {
             return false
         }
         return true
-    }
-
-    private fun checkServer() {
-        runTask("서버 연결 확인 중…", onDone = { showJimiScreen() }) {
-            val client = JimiClient(prefs.serverUrl, prefs.apiToken)
-            val v = client.health()
-            if (v == null) "서버에 닿지 않습니다. 주소와 인터넷 연결을 확인해 주세요.\n(${prefs.serverUrl})"
-            else "서버 정상 ✓ (버전 $v)\n${prefs.serverUrl}"
-        }
     }
 
     private fun runTask(label: String, onDone: ((String) -> Unit)? = null, work: () -> String) {

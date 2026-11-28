@@ -2,7 +2,7 @@
 
 김동윤 님의 폰 사진을 **날짜별·폴더별로 보고, SD 카드로 정리하고, 지미에게 분류를 맡기는** 안드로이드 앱입니다.
 
-- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.3.apk` (v1.0.0~v1.0.2 와 같은 키로 서명 → 덮어쓰기 업데이트)
+- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.4.apk` (v1.0.0~v1.0.3 과 같은 키로 서명 → 덮어쓰기 업데이트)
 - 서울 서버 API: `https://3-36-0-31.sslip.io/gallery` (health: `/gallery/health`)
 
 ## 핵심 원칙
@@ -40,6 +40,15 @@
    - 다른 저장소(폰 내부)의 사진은 복사하고, 대상 폴더에 같은 이름·크기의 파일이 이미 있으면 건너뜁니다.
 3. 정리가 끝난 원본만 Android 의 `MediaStore.createDeleteRequest` 확인 창을 거쳐 삭제합니다(사용자가 취소하면 원본 유지).
 
+## '지미' 탭 = 한 번에 1단계 (v1.0.4)
+
+- 맨 위 카드에 상태별 **핵심 버튼 하나**(필요할 때만 보조 하나)만 둔다:
+  `지미에게 정리 맡기기` → (`업로드 취소`) → `정리안 지금 확인` → `SD 카드에 적용`(+`미리보기`) →
+  (`적용 중단`) → `남은 옛날 원본 정리하기` / `새로 정리 맡기기`, 실패 시 `이어서 하기`·`처음부터 다시 하기`.
+- `지미 정리안` 카드의 중복 버튼(`정리안 불러오기`·`SD 카드에 적용`)은 없앴다.
+- 서버 주소·토큰·연결 확인·서버 썸네일 지우기는 **설정** 화면으로 옮겼다(토큰이 없을 때만 맨 위에 안내 한 줄).
+- `중요 사진 드라이브 백업` 카드는 ★ 사진이 없으면 한 줄로 접힌다.
+
 ## SD 카드 적용 백그라운드화 (v1.0.3)
 
 - `SD 카드에 적용`은 `JimiApplyService`(포그라운드 서비스, `foregroundServiceType="dataSync"`)에서 돈다.
@@ -76,7 +85,7 @@ printf 'storeFile=keystore/jimi-gallery.p12\nstorePassword=...\nkeyAlias=jimigal
 gradle :app:testReleaseUnitTest :app:assembleRelease
 ```
 
-GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.3`)까지 자동으로 합니다.
+GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.4`)까지 자동으로 합니다.
 
 > 이 개발 환경처럼 Maven 다운로드가 막힌 곳에서 로컬 빌드할 때는 SDK 의 aapt2 를 지정합니다:
 > `gradle :app:assembleRelease --offline -Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/34.0.0/aapt2`

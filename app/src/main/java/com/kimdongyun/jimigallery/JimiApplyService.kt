@@ -95,7 +95,7 @@ class JimiApplyService : Service() {
             }
             val plan = runCatching { PlanParser.parse(raw) }.getOrNull()
             if (plan == null || plan.items.isEmpty()) {
-                markFailed("정리안이 비어 있습니다. '정리안 불러오기'를 다시 눌러 주세요.")
+                markFailed("정리안이 비어 있습니다. '정리안 지금 확인'을 다시 눌러 주세요.")
                 return
             }
 

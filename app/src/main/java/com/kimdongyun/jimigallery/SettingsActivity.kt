@@ -1,6 +1,7 @@
 package com.kimdongyun.jimigallery
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -25,6 +26,7 @@ class SettingsActivity : Activity() {
     }
 
     private lateinit var prefs: AppPrefs
+    private lateinit var jobStore: JimiJobStore
     private lateinit var serverInput: EditText
     private lateinit var tokenInput: EditText
     private lateinit var categoryInput: EditText
@@ -34,6 +36,7 @@ class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = AppPrefs(this)
+        jobStore = JimiJobStore(this)
         setContentView(buildUi())
         fill()
     }
@@ -72,6 +75,11 @@ class SettingsActivity : Activity() {
         box.addView(btnRow)
 
         box.addView(divider())
+        box.addView(label("서버 썸네일 지우기"))
+        box.addView(hint("정리가 끝났으면 서버에 올린 썸네일과 사진 정보를 지워 개인정보를 남기지 않습니다. 폰 사진은 그대로입니다."))
+        box.addView(button("서버 썸네일 지우기") { confirmDeleteSession() })
+
+        box.addView(divider())
         box.addView(label("SD 카드 폴더"))
         treeText = TextView(this).apply {
             textSize = 16f
@@ -103,7 +111,6 @@ class SettingsActivity : Activity() {
 
         box.addView(divider())
         box.addView(card("사진과 개인정보", "· 원본 사진은 서울 서버로 보내지 않습니다. 썸네일(긴 변 640px)과 사진 정보만 보내 지미가 분류에 씁니다.\n· 정리가 끝나면 [서버 썸네일 지우기]로 서버에서도 지웁니다.\n· 구글 드라이브 백업은 사용자가 직접 누를 때만 올라갑니다."))
-
         statusText = TextView(this).apply {
             textSize = 16f
             setTextColor(Color.parseColor("#1E3A8A"))
@@ -151,6 +158,44 @@ class SettingsActivity : Activity() {
                 } else {
                     "서버 정상 ✓ (버전 $health)\n${prefs.serverUrl}\n$planMsg"
                 }
+            }
+        }.start()
+    }
+
+    /** 서버에 올린 썸네일·사진 정보를 지운다(폰 사진은 그대로). */
+    private fun confirmDeleteSession() {
+        val sid = prefs.sessionId ?: jobStore.load().sessionId
+        if (sid == null) {
+            toast("지울 서버 세션이 없습니다")
+            return
+        }
+        if (prefs.apiToken.isBlank()) {
+            toast("API 토큰을 먼저 넣어 주세요")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("서버 썸네일 지우기")
+            .setMessage("세션: $sid\n\n서울 서버에 올린 썸네일과 사진 정보를 지웁니다. 폰 사진은 그대로입니다.")
+            .setPositiveButton("지우기") { _, _ -> deleteSession(sid) }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun deleteSession(sid: String) {
+        statusText.text = "서버 썸네일을 지우는 중…"
+        Thread {
+            val msg = try {
+                JimiClient(prefs.serverUrl, prefs.apiToken).deleteSession(sid)
+                prefs.sessionId = null
+                prefs.lastPlanJson = null
+                jobStore.clear()
+                "서버에서 세션을 지웠습니다 ✓"
+            } catch (e: Exception) {
+                "세션을 지우지 못했습니다: ${e.message ?: e.javaClass.simpleName}"
+            }
+            runOnUiThread {
+                statusText.text = msg
+                toast(msg)
             }
         }.start()
     }
