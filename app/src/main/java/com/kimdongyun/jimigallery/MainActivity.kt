@@ -649,7 +649,11 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 앨범 카드를 눌렀을 때 — 그 앨범 사진만 3열로 보여 준다. 뒤로가기로 앨범 목록에 돌아온다. */
-    private fun showAlbumDetail(a: Album) {
+    private fun showAlbumDetail(stored: Album) {
+        // 사진 목록이 바뀌었으면(삭제·정리 후) 앨범 내용을 다시 계산한다.
+        val a = albums().firstOrNull { it.title == stored.title }
+            ?: if (stored.title == "최근 항목") Album(stored.title, 0, 0, null, emptyList()) else stored
+        albumDetail = a
         content.removeAllViews()
         adapter = null
         val root = LinearLayout(this).apply {
@@ -811,7 +815,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showDupResult(dups: List<DupFinder.DupGroup>) {
-        val removable = dups.flatMap { it.removable }
+        // 사진을 지운 뒤 다시 그릴 때는 이미 지워진 사진을 빼고 보여 준다.
+        val alive = photos.mapTo(HashSet()) { it.id }
+        val groups = dups.mapNotNull { g ->
+            val left = g.photos.filter { alive.contains(it.id) }
+            if (left.isEmpty()) null else DupFinder.DupGroup(left, g.reason)
+        }
+        val removable = groups.flatMap { it.removable }
         resultPhotos = removable
         content.removeAllViews()
         adapter = null
@@ -820,10 +830,10 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(Palette.BG)
         }
         content.addView(root, matchParent())
-        root.addView(titleBar("중복 ${dups.size}묶음"))
+        root.addView(titleBar("중복 ${groups.size}묶음"))
         root.addView(TextView(this).apply {
             text = "묶음마다 큰 사진(★ 없는 쪽)을 남기고 나머지를 지웁니다.\n" +
-                "지우기 전에 SD 카드로 옮길 수 있습니다.\n대상 ${removable.size}장 · 약 ${TextUtil.formatBytes(dups.sumOf { it.wastedBytes })}"
+                "지우기 전에 SD 카드로 옮길 수 있습니다.\n대상 ${removable.size}장 · 약 ${TextUtil.formatBytes(groups.sumOf { it.wastedBytes })}"
             textSize = 15f
             setTextColor(Palette.SUB)
             setPadding(dp(18), dp(2), dp(18), dp(8))
@@ -835,13 +845,13 @@ class MainActivity : ComponentActivity() {
             { p -> selectPhoto(p) }
         )
         val rows = ArrayList<GalleryListAdapter.Row>()
-        for ((i, g) in dups.withIndex()) {
+        for ((i, g) in groups.withIndex()) {
             rows.add(GalleryListAdapter.Row.Header("묶음 ${i + 1}", "${g.photos.size}장 중 ${g.removable.size}장 삭제 추천 · ${g.reason}"))
             rows.add(GalleryListAdapter.Row.PhotoRow(g.photos))
         }
         ad.rows = rows
         adapter = ad
-        screenPhotos = dups.flatMap { it.photos }
+        screenPhotos = groups.flatMap { it.photos }
         listView.adapter = ad
         root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -855,7 +865,10 @@ class MainActivity : ComponentActivity() {
         root.addView(bar)
     }
 
-    private fun showPhotoResult(title: String, subtitle: String, list: List<PhotoInfo>) {
+    private fun showPhotoResult(title: String, subtitle: String, list0: List<PhotoInfo>) {
+        // 사진을 지운 뒤 다시 그릴 때는 이미 지워진 사진을 빼고 보여 준다.
+        val alive = photos.mapTo(HashSet()) { it.id }
+        val list = list0.filter { alive.contains(it.id) }
         content.removeAllViews()
         adapter = null
         val root = LinearLayout(this).apply {
