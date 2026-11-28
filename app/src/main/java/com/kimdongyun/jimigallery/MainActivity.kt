@@ -23,7 +23,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -68,7 +67,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var content: FrameLayout
     private lateinit var progress: ProgressBar
     private lateinit var statusText: TextView
-    private lateinit var selectionBar: HorizontalScrollView
+    private lateinit var selectionBar: LinearLayout
+    private lateinit var selCountText: TextView
+    private lateinit var selAllButton: Button
     private lateinit var tabViews: List<TextView>
     private lateinit var navItems: List<LinearLayout>
     private lateinit var navIcons: List<ImageView>
@@ -84,6 +85,9 @@ class MainActivity : ComponentActivity() {
     private var groupByDate = true
     private var filterIndex = 0
     private var adapter: GalleryListAdapter? = null
+
+    /** v1.0.6: 지금 그리드의 드래그 다중 선택 도우미. */
+    private var gridDrag: GridDragSelector? = null
     private var busy = false
 
     /** 앨범 탭에서 연 앨범(상세 보기). null 이면 앨범 목록. */
@@ -146,6 +150,8 @@ class MainActivity : ComponentActivity() {
         progress = findViewById(R.id.progress)
         statusText = findViewById(R.id.statusText)
         selectionBar = findViewById(R.id.selectionBar)
+        selCountText = findViewById(R.id.selCount)
+        selAllButton = findViewById(R.id.selAll)
         tabViews = listOf(
             findViewById<TextView>(R.id.tab0),
             findViewById<TextView>(R.id.tab1),
@@ -208,7 +214,11 @@ class MainActivity : ComponentActivity() {
             hideSelectionBar()
             confirmDelete(sel)
         }
-        findViewById<Button>(R.id.selClear).setOnClickListener { hideSelectionBar() }
+        findViewById<Button>(R.id.selClear).setOnClickListener {
+            hideSelectionBar()
+            status("선택을 해제했습니다")
+        }
+        selAllButton.setOnClickListener { toggleSelectAll() }
 
         selectTab(intent?.getIntExtra(EXTRA_START_TAB, TAB_PHOTOS) ?: TAB_PHOTOS)
         if (hasPhotoPermission()) {
@@ -266,6 +276,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         pollHandler.removeCallbacks(pollRunnable)
+        gridDrag?.cancel()
         thumbs.clear()
     }
 
@@ -408,12 +419,12 @@ class MainActivity : ComponentActivity() {
         val ad = GalleryListAdapter(
             this, thumbs, prefs, cellPx(),
             { p -> onPhotoClick(p) },
-            { p -> selectPhoto(p) }
+            { p -> selectPhoto(p) },
+            { v, e -> gridDrag?.onCellTouch(v, e) == true }
         )
         ad.rows = buildRows(filtered)
-        adapter = ad
         screenPhotos = filtered
-        listView.adapter = ad
+        attachGrid(listView, ad)
         root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
@@ -709,11 +720,11 @@ class MainActivity : ComponentActivity() {
         val ad = GalleryListAdapter(
             this, thumbs, prefs, cellPx(),
             { p -> onPhotoClick(p) },
-            { p -> selectPhoto(p) }
+            { p -> selectPhoto(p) },
+            { v, e -> gridDrag?.onCellTouch(v, e) == true }
         )
         ad.rows = buildRows(list)
-        adapter = ad
-        listView.adapter = ad
+        attachGrid(listView, ad)
         root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
@@ -842,7 +853,8 @@ class MainActivity : ComponentActivity() {
         val ad = GalleryListAdapter(
             this, thumbs, prefs, cellPx(),
             { p -> onPhotoClick(p) },
-            { p -> selectPhoto(p) }
+            { p -> selectPhoto(p) },
+            { v, e -> gridDrag?.onCellTouch(v, e) == true }
         )
         val rows = ArrayList<GalleryListAdapter.Row>()
         for ((i, g) in groups.withIndex()) {
@@ -850,9 +862,8 @@ class MainActivity : ComponentActivity() {
             rows.add(GalleryListAdapter.Row.PhotoRow(g.photos))
         }
         ad.rows = rows
-        adapter = ad
         screenPhotos = groups.flatMap { it.photos }
-        listView.adapter = ad
+        attachGrid(listView, ad)
         root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val bar = LinearLayout(this).apply {
@@ -892,11 +903,11 @@ class MainActivity : ComponentActivity() {
         val ad = GalleryListAdapter(
             this, thumbs, prefs, cellPx(),
             { p -> onPhotoClick(p) },
-            { p -> selectPhoto(p) }
+            { p -> selectPhoto(p) },
+            { v, e -> gridDrag?.onCellTouch(v, e) == true }
         )
         ad.rows = list.chunked(3).map { GalleryListAdapter.Row.PhotoRow(it) }
-        adapter = ad
-        listView.adapter = ad
+        attachGrid(listView, ad)
         root.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         fun chosen(): List<PhotoInfo> {
@@ -1946,13 +1957,55 @@ class MainActivity : ComponentActivity() {
         return screenPhotos.filter { ids.contains(it.id) }
     }
 
+    /**
+     * 사진 그리드를 화면에 붙이고 v1.0.6 드래그 다중 선택을 연결한다.
+     * 사진 탭·앨범 상세·정리 결과가 모두 같은 방식으로 동작한다.
+     */
+    private fun attachGrid(listView: ListView, ad: GalleryListAdapter) {
+        gridDrag?.cancel()
+        adapter = ad
+        listView.adapter = ad
+        gridDrag = GridDragSelector(
+            listView = listView,
+            adapter = { adapter },
+            density = resources.displayMetrics.density,
+            onSelectionChanged = { showSelectionBar() }
+        )
+    }
+
+    /** 선택 메뉴 바 — 지금 화면(screenPhotos) 기준으로 장수와 전체 선택 상태를 갱신한다. */
     private fun showSelectionBar() {
+        val sel = adapter?.selected
+        if (sel.isNullOrEmpty()) {
+            selectionBar.visibility = View.GONE
+            return
+        }
         selectionBar.visibility = View.VISIBLE
-        status("선택 ${adapter?.selected?.size ?: 0}장 — 아래 버튼을 눌러 주세요")
+        selCountText.text = "선택 ${sel.size}장"
+        val all = screenPhotos.isNotEmpty() && screenPhotos.all { sel.contains(it.id) }
+        selAllButton.text = if (all) "전체 해제" else "전체 선택"
+        status("선택 ${sel.size}장 — 아래 버튼을 눌러 주세요")
+    }
+
+    /** 전체 선택 ↔ 전체 해제. 이미 다 골랐으면 바로 풀린다. */
+    private fun toggleSelectAll() {
+        val ad = adapter ?: return
+        if (screenPhotos.isEmpty()) return
+        val ids = screenPhotos.map { it.id }
+        if (ids.all { ad.selected.contains(it) }) {
+            ad.clearSelection()
+            hideSelectionBar()
+            status("선택을 모두 해제했습니다")
+        } else {
+            ad.setSelection(ids)
+            showSelectionBar()
+            toast("${ids.size}장을 모두 선택했습니다")
+        }
     }
 
     private fun hideSelectionBar() {
         adapter?.clearSelection()
+        gridDrag?.let { if (it.dragging) it.cancel() }
         selectionBar.visibility = View.GONE
     }
 

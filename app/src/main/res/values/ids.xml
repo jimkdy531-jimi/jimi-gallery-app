@@ -4,4 +4,5 @@
     <item name="albumBack" type="id" />
     <item name="albumCard" type="id" />
     <item name="cleanList" type="id" />
+    <item name="selectOverlay" type="id" />
 </resources>

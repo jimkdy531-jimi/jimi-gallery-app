@@ -107,55 +107,105 @@
             android:visibility="gone" />
     </FrameLayout>
 
-    <HorizontalScrollView
+    <!--
+        선택 메뉴 바 (v1.0.6)
+        1줄: 지금까지 고른 장수 + 전체 선택/전체 해제 + 선택 해제
+        2줄: 선택한 사진으로 할 일(지미에게·SD로·드라이브·삭제) — 가로로 스크롤
+        큰 글씨 설정에서도 버튼 글씨가 잘리지 않도록 wrap_content + singleLine 으로 둔다.
+    -->
+    <LinearLayout
         android:id="@+id/selectionBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:orientation="vertical"
         android:background="@color/card"
         android:visibility="gone">
 
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:padding="6dp">
+            android:baselineAligned="false"
+            android:gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="6dp"
+            android:paddingTop="6dp">
+
+            <TextView
+                android:id="@+id/selCount"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="선택 0장"
+                android:textColor="@color/accent"
+                android:textSize="17sp"
+                android:textStyle="bold" />
 
             <Button
-                android:id="@+id/selJimi"
+                android:id="@+id/selAll"
                 style="@style/BigButton"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
-                android:text="지미에게" />
-
-            <Button
-                android:id="@+id/selSd"
-                style="@style/BigButton"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:text="SD로" />
-
-            <Button
-                android:id="@+id/selDrive"
-                style="@style/BigButton"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:text="드라이브" />
-
-            <Button
-                android:id="@+id/selDelete"
-                style="@style/BigButton"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:text="삭제" />
+                android:layout_marginStart="6dp"
+                android:singleLine="true"
+                android:text="전체 선택" />
 
             <Button
                 android:id="@+id/selClear"
                 style="@style/BigButton"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
-                android:text="해제" />
+                android:layout_marginStart="4dp"
+                android:singleLine="true"
+                android:text="선택 해제" />
         </LinearLayout>
-    </HorizontalScrollView>
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/card">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="6dp">
+
+                <Button
+                    android:id="@+id/selJimi"
+                    style="@style/BigButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:text="지미에게" />
+
+                <Button
+                    android:id="@+id/selSd"
+                    style="@style/BigButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:text="SD로" />
+
+                <Button
+                    android:id="@+id/selDrive"
+                    style="@style/BigButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:text="드라이브" />
+
+                <Button
+                    android:id="@+id/selDelete"
+                    style="@style/BigButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:text="삭제" />
+            </LinearLayout>
+        </HorizontalScrollView>
+    </LinearLayout>
 
     <TextView
         android:id="@+id/statusText"
