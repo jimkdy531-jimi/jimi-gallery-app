@@ -1,27 +1,26 @@
 #!/usr/bin/env bash
 # GitHub Actions 용 릴리스 빌드 (지미 갤러리 v1.0.0)
-# 시크릿: JIMI_KEYSTORE_BASE64, JIMI_KEYSTORE_PASSWORD
+# 서명 키는 저장소에 넣지 않는다.
+#   - 시크릿 JIMI_KEYSTORE_BASE64/JIMI_KEYSTORE_PASSWORD 가 있으면 그 키로 서명
+#   - 없으면 Gradle 기본(debug) 키로 빌드해 '빌드 성공'을 확인하고, 배포용 APK 는
+#     배포 담당이 릴리스 키로 다시 서명해 올린다.
 set -euo pipefail
 
 APP_VERSION="1.0.0"
 APK_NAME="Jimi-Gallery-v${APP_VERSION}.apk"
 
-echo "::group::keystore"
-if [ -z "${JIMI_KEYSTORE_BASE64:-}" ]; then
-  echo "::error::secret JIMI_KEYSTORE_BASE64 is missing"
-  exit 1
+if [ -n "${JIMI_KEYSTORE_BASE64:-}" ] && [ -n "${JIMI_KEYSTORE_PASSWORD:-}" ]; then
+  echo "::group::keystore (release key)"
+  KS="${RUNNER_TEMP:-/tmp}/jimi-gallery-release.p12"
+  printf '%s' "$JIMI_KEYSTORE_BASE64" | base64 -d > "$KS"
+  chmod 600 "$KS"
+  export JIMI_KEYSTORE_FILE="$KS"
+  export JIMI_KEY_ALIAS="jimigallery"
+  keytool -list -keystore "$KS" -storetype PKCS12 -storepass "$JIMI_KEYSTORE_PASSWORD" | head -3
+  echo "::endgroup::"
+else
+  echo "::notice::서명 시크릿이 없어 기본(debug) 키로 빌드합니다. 배포 APK 는 릴리스 키로 다시 서명합니다."
 fi
-if [ -z "${JIMI_KEYSTORE_PASSWORD:-}" ]; then
-  echo "::error::secret JIMI_KEYSTORE_PASSWORD is missing"
-  exit 1
-fi
-KS="${RUNNER_TEMP:-/tmp}/jimi-gallery-release.p12"
-printf '%s' "$JIMI_KEYSTORE_BASE64" | base64 -d > "$KS"
-chmod 600 "$KS"
-export JIMI_KEYSTORE_FILE="$KS"
-export JIMI_KEY_ALIAS="jimigallery"
-keytool -list -keystore "$KS" -storetype PKCS12 -storepass "$JIMI_KEYSTORE_PASSWORD" | head -5
-echo "::endgroup::"
 
 echo "::group::android sdk"
 export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
