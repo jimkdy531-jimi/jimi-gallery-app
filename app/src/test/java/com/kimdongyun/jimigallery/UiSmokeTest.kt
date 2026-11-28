@@ -50,10 +50,20 @@ class UiSmokeTest {
     fun settingsActivityOpens() {
         val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
         val activity = controller.get()
-        val title = activity.findViewById<View>(android.R.id.content)
-        assertNotNull(title)
+        assertNotNull(activity.findViewById<View>(android.R.id.content))
         val root = activity.window.decorView.findViewById<View>(android.R.id.content) as ViewGroup
         assertTrue(root.childCount > 0)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun photoActivityWithUnknownIdDoesNotCrash() {
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val intent = android.content.Intent(ctx, PhotoActivity::class.java)
+            .putExtra("photo_id", 999999L)
+            .putExtra("photo_ids", longArrayOf(999999L))
+        val controller = Robolectric.buildActivity(PhotoActivity::class.java, intent).setup()
+        assertNotNull(controller.get().window.decorView)
         controller.pause().stop().destroy()
     }
 }
