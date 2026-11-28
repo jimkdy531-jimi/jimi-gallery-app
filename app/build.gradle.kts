@@ -28,8 +28,8 @@ android {
         applicationId = "com.kimdongyun.jimigallery"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
     }
 
     signingConfigs {
@@ -83,6 +83,9 @@ android {
 }
 
 dependencies {
+    // 표준 뒤로가기(OnBackPressedDispatcher)를 쓰기 위해 ComponentActivity 를 쓴다.
+    implementation("androidx.activity:activity:1.7.0")
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.11.1")

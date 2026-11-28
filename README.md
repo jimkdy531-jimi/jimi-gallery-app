@@ -2,7 +2,7 @@
 
 김동윤 님의 폰 사진을 **날짜별·폴더별로 보고, SD 카드로 정리하고, 지미에게 분류를 맡기는** 안드로이드 앱입니다.
 
-- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.4.apk` (v1.0.0~v1.0.3 과 같은 키로 서명 → 덮어쓰기 업데이트)
+- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.5.apk` (v1.0.0~v1.0.4 와 같은 키로 서명 → 덮어쓰기 업데이트)
 - 서울 서버 API: `https://3-36-0-31.sslip.io/gallery` (health: `/gallery/health`)
 
 ## 핵심 원칙
@@ -15,8 +15,8 @@
 
 | 탭 | 기능 |
 | --- | --- |
-| 사진 | 날짜별·폴더별 묶음 보기, 필터(전체/중요/스크린샷/큰 사진), 길게 눌러 여러 장 선택 후 지미·SD·드라이브·삭제 |
-| 폴더 | 버킷별 장수·용량, 눌러서 그 폴더만 보기 |
+| 사진 | 날짜별·폴더별 묶음 보기, 검색(이름·폴더), 필터(전체/중요/스크린샷/큰 사진), 길게 눌러 여러 장 선택 후 지미·SD·드라이브·삭제 |
+| 앨범 | 3열 정사각 카드(최근 항목·즐겨찾기 ★·스크린샷·폰 폴더), 눌러서 그 앨범만 보기 |
 | 정리 | 중복·유사 사진(크기+촬영시각+해상도), 스크린샷, 10MB 이상 큰 사진, SD 카드 폴더 지정 |
 | 지미 | 진행 상황 카드(항상 표시: 진행 바·퍼센트·건수), 썸네일 업로드 → 정리안 불러오기 → SD 카드에 적용, 중요 ★ 드라이브 백업, 세션(서버 썸네일) 삭제 |
 
@@ -39,6 +39,13 @@
    - **지정한 폴더 안(SD 카드)에 이미 있는 원본은 `DocumentsContract.moveDocument` 로 복사 없이 폴더만 옮깁니다.**
    - 다른 저장소(폰 내부)의 사진은 복사하고, 대상 폴더에 같은 이름·크기의 파일이 이미 있으면 건너뜁니다.
 3. 정리가 끝난 원본만 Android 의 `MediaStore.createDeleteRequest` 확인 창을 거쳐 삭제합니다(사용자가 취소하면 원본 유지).
+
+## 화면 구성 (v1.0.5)
+
+- **다크 One UI 테마**: 검정 바탕(`#000000`) + 딥 다크 카드(`#141416`) + 파란 포인트(`#4C8DFF`).
+- **하단 플로팅 알약 네비게이션**: `사진 · 앨범 · 정리 · 지미`. 상단 바는 제목 + 검색·설정 아이콘만.
+- **앨범 탭**: 3열 정사각 둥근 카드(16dp)에 대표 사진 + 아래쪽 그라데이션 + 앨범 이름 + 장수.
+- **표준 뒤로가기**(`OnBackPressedDispatcher`): 선택 해제 → 정리 결과 닫기 → 앨범 목록 → 검색 해제 → 필터 해제 → 사진 탭 → (맨 위에서) 두 번 눌러 종료(2초 이내).
 
 ## '지미' 탭 = 한 번에 1단계 (v1.0.4)
 
@@ -85,7 +92,7 @@ printf 'storeFile=keystore/jimi-gallery.p12\nstorePassword=...\nkeyAlias=jimigal
 gradle :app:testReleaseUnitTest :app:assembleRelease
 ```
 
-GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.4`)까지 자동으로 합니다.
+GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.5`)까지 자동으로 합니다.
 
 > 이 개발 환경처럼 Maven 다운로드가 막힌 곳에서 로컬 빌드할 때는 SDK 의 aapt2 를 지정합니다:
 > `gradle :app:assembleRelease --offline -Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/34.0.0/aapt2`

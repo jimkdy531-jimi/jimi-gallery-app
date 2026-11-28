@@ -1,13 +1,10 @@
 package com.kimdongyun.jimigallery
 
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,18 +20,20 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import com.kimdongyun.jimigallery.core.PhotoInfo
 import com.kimdongyun.jimigallery.core.TextUtil
 
 /** 사진 한 장 크게 보기. 좌우로 밀면 이전/다음, 위로 밀면 지우기 확인, 아래로 밀면 닫기. */
-class PhotoActivity : Activity() {
+class PhotoActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_ID = "photo_id"
         private const val EXTRA_IDS = "photo_ids"
         private const val REQ_DELETE = 201
 
-        fun start(activity: Activity, photoId: Long, ids: List<Long>, requestCode: Int) {
+        fun start(activity: ComponentActivity, photoId: Long, ids: List<Long>, requestCode: Int) {
             val i = Intent(activity, PhotoActivity::class.java)
             i.putExtra(EXTRA_ID, photoId)
             i.putExtra(EXTRA_IDS, ids.toLongArray())
@@ -61,6 +60,11 @@ class PhotoActivity : Activity() {
         val ids = intent.getLongArrayExtra(EXTRA_IDS)?.toSet() ?: emptySet()
 
         setContentView(buildUi())
+
+        // 안드로이드 표준 뒤로가기 — 크게 보기를 닫고 이전 목록으로 돌아간다.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = finishWithResult()
+        })
 
         Thread {
             val all = repo.loadAll()
@@ -90,7 +94,7 @@ class PhotoActivity : Activity() {
     private fun buildUi(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0B1220"))
+            setBackgroundColor(Palette.BG)
         }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -99,7 +103,7 @@ class PhotoActivity : Activity() {
         }
         info = TextView(this).apply {
             textSize = 15f
-            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextColor(Palette.TEXT)
             maxLines = 2
         }
         top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -122,7 +126,7 @@ class PhotoActivity : Activity() {
         val hint = TextView(this).apply {
             text = "좌우로 밀면 이전·다음\n위로 밀면 지우기 · 아래로 밀면 닫기"
             textSize = 14f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Palette.SUB_2)
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(6), dp(10), dp(6))
             layoutParams = FrameLayout.LayoutParams(
@@ -135,7 +139,7 @@ class PhotoActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(4), dp(6), dp(4), dp(6))
-            setBackgroundColor(Color.parseColor("#1E293B"))
+            setBackgroundColor(Palette.CARD)
         }
         bar.addView(smallButton("◀ 이전") { prev() }, weight())
         starButton = smallButton("★ 중요") { toggleStar() }
@@ -156,7 +160,7 @@ class PhotoActivity : Activity() {
         }
         info.text = "${p.name}\n${TextUtil.formatDate(p.time)} · ${TextUtil.formatBytes(p.size)} · ${p.bucket} · ${index + 1}/${list.size}"
         starButton.text = if (prefs.isImportant(p.id)) "★ 중요됨" else "☆ 중요"
-        starButton.setTextColor(if (prefs.isImportant(p.id)) Color.parseColor("#FFC53D") else Color.WHITE)
+        starButton.setTextColor(if (prefs.isImportant(p.id)) Color.parseColor("#FFC53D") else Palette.ACCENT)
 
         val w = resources.displayMetrics.widthPixels
         val h = resources.displayMetrics.heightPixels

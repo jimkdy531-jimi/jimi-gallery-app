@@ -1,20 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="@color/surface_dim">
+    android:background="@color/bg">
 
+    <!-- 상단 바: 제목 + 검색/설정 아이콘만 (One UI 스타일) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:background="@color/navy"
-        android:paddingStart="14dp"
+        android:background="@color/bg"
+        android:paddingStart="18dp"
         android:paddingEnd="8dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="10dp">
+        android:paddingTop="12dp"
+        android:paddingBottom="6dp">
 
         <TextView
             android:id="@+id/appTitle"
@@ -22,73 +24,69 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="지미 갤러리"
-            android:textColor="@color/text_on_dark"
-            android:textSize="22sp"
+            android:textColor="@color/text_primary"
+            android:textSize="23sp"
             android:textStyle="bold" />
 
-        <Button
+        <ImageView
+            android:id="@+id/btnSearch"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:padding="11dp"
+            android:src="@drawable/ic_search"
+            android:contentDescription="검색" />
+
+        <ImageView
             android:id="@+id/btnSettings"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:text="설정"
-            android:textSize="16sp"
-            android:minWidth="64dp" />
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:padding="11dp"
+            android:src="@drawable/ic_settings"
+            android:contentDescription="설정" />
     </LinearLayout>
 
+    <!-- 검색 줄: 검색 아이콘을 눌렀을 때만 보인다 -->
     <LinearLayout
-        android:id="@+id/tabBar"
+        android:id="@+id/searchRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:background="@color/navy_light">
+        android:gravity="center_vertical"
+        android:background="@color/bg"
+        android:paddingStart="14dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone">
+
+        <EditText
+            android:id="@+id/searchInput"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_input"
+            android:hint="사진 이름·폴더 검색"
+            android:textColor="@color/text_primary"
+            android:textColorHint="#7C7C85"
+            android:textSize="16sp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:singleLine="true"
+            android:imeOptions="actionSearch"
+            android:inputType="text" />
 
         <TextView
-            android:id="@+id/tab0"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:id="@+id/searchClear"
+            android:layout_width="wrap_content"
+            android:layout_height="46dp"
             android:gravity="center"
-            android:paddingTop="12dp"
-            android:paddingBottom="12dp"
-            android:text="사진"
-            android:textColor="@color/text_on_dark"
-            android:textSize="17sp" />
-
-        <TextView
-            android:id="@+id/tab1"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:paddingTop="12dp"
-            android:paddingBottom="12dp"
-            android:text="폴더"
-            android:textColor="@color/text_on_dark"
-            android:textSize="17sp" />
-
-        <TextView
-            android:id="@+id/tab2"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:paddingTop="12dp"
-            android:paddingBottom="12dp"
-            android:text="정리"
-            android:textColor="@color/text_on_dark"
-            android:textSize="17sp" />
-
-        <TextView
-            android:id="@+id/tab3"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:paddingTop="12dp"
-            android:paddingBottom="12dp"
-            android:text="지미"
-            android:textColor="@color/text_on_dark"
-            android:textSize="17sp" />
+            android:paddingStart="12dp"
+            android:paddingEnd="6dp"
+            android:text="취소"
+            android:textColor="@color/accent"
+            android:textSize="16sp" />
     </LinearLayout>
 
     <FrameLayout
@@ -113,7 +111,7 @@
         android:id="@+id/selectionBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/navy_light"
+        android:background="@color/card"
         android:visibility="gone">
 
         <LinearLayout
@@ -163,9 +161,138 @@
         android:id="@+id/statusText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/surface"
-        android:padding="10dp"
+        android:background="@color/bg"
+        android:paddingStart="18dp"
+        android:paddingEnd="18dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="4dp"
+        android:maxLines="3"
+        android:ellipsize="end"
         android:text="사진을 불러오는 중…"
         android:textColor="@color/text_secondary"
-        android:textSize="15sp" />
+        android:textSize="13sp" />
+
+    <!-- 하단 플로팅 알약형 네비게이션 바 -->
+    <LinearLayout
+        android:id="@+id/navBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginTop="4dp"
+        android:layout_marginBottom="10dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/bg_nav_pill"
+        android:padding="6dp"
+        android:elevation="10dp">
+
+        <LinearLayout
+            android:id="@+id/nav0"
+            style="@style/NavItem"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:paddingTop="7dp"
+            android:paddingBottom="7dp"
+            android:background="@drawable/bg_nav_item">
+
+            <ImageView
+                android:id="@+id/navIcon0"
+                style="@style/NavIcon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_photos" />
+
+            <TextView
+                android:id="@+id/tab0"
+                style="@style/NavLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="사진" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/nav1"
+            style="@style/NavItem"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:paddingTop="7dp"
+            android:paddingBottom="7dp"
+            android:background="@drawable/bg_nav_item">
+
+            <ImageView
+                android:id="@+id/navIcon1"
+                style="@style/NavIcon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_albums" />
+
+            <TextView
+                android:id="@+id/tab1"
+                style="@style/NavLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="앨범" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/nav2"
+            style="@style/NavItem"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:paddingTop="7dp"
+            android:paddingBottom="7dp"
+            android:background="@drawable/bg_nav_item">
+
+            <ImageView
+                android:id="@+id/navIcon2"
+                style="@style/NavIcon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_clean" />
+
+            <TextView
+                android:id="@+id/tab2"
+                style="@style/NavLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="정리" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/nav3"
+            style="@style/NavItem"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:paddingTop="7dp"
+            android:paddingBottom="7dp"
+            android:background="@drawable/bg_nav_item">
+
+            <ImageView
+                android:id="@+id/navIcon3"
+                style="@style/NavIcon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_jimi" />
+
+            <TextView
+                android:id="@+id/tab3"
+                style="@style/NavLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="지미" />
+        </LinearLayout>
+    </LinearLayout>
 </LinearLayout>

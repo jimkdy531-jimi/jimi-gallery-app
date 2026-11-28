@@ -69,20 +69,20 @@ class GalleryListAdapter(
         val group = (convertView as? LinearLayout) ?: LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(6))
-            setBackgroundColor(Color.parseColor("#F1F5F9"))
+            setBackgroundColor(Palette.BG)
         }
         group.removeAllViews()
         group.addView(TextView(ctx).apply {
             text = row.title
-            textSize = 20f
-            setTextColor(Color.parseColor("#0B1220"))
+            textSize = 19f
+            setTextColor(Palette.TEXT)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         if (row.subtitle.isNotBlank()) {
             group.addView(TextView(ctx).apply {
                 text = row.subtitle
-                textSize = 15f
-                setTextColor(Color.parseColor("#475569"))
+                textSize = 14f
+                setTextColor(Palette.SUB)
                 setPadding(0, dp(2), 0, 0)
             })
         }
@@ -117,7 +117,7 @@ class GalleryListAdapter(
         val iv = ImageView(ctx)
         iv.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         iv.scaleType = ImageView.ScaleType.CENTER_CROP
-        iv.setBackgroundColor(Color.parseColor("#E2E8F0"))
+        iv.setBackgroundColor(Palette.CARD_2)
         iv.contentDescription = p.name
         cell.addView(iv)
         thumbs.load(p, cellPx) { bmp: Bitmap? ->
@@ -137,7 +137,7 @@ class GalleryListAdapter(
         }
 
         if (selected.contains(p.id)) {
-            cell.setBackgroundColor(Color.parseColor("#2563EB"))
+            cell.setBackgroundColor(Palette.ACCENT)
             cell.addView(TextView(ctx).apply {
                 text = "✓"
                 setTextColor(Color.WHITE)

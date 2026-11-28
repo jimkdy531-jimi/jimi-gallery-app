@@ -46,13 +46,15 @@ class SettingsActivity : Activity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(24))
-            setBackgroundColor(Color.parseColor("#F1F5F9"))
+            setBackgroundColor(Palette.BG)
         }
         scroll.addView(box)
 
         box.addView(label("서버 주소"))
         serverInput = EditText(this).apply {
             setTextSize(17f)
+            setTextColor(Palette.TEXT)
+            setHintTextColor(Palette.SUB_2)
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(false)
             hint = AppPrefs.DEFAULT_SERVER
@@ -62,6 +64,8 @@ class SettingsActivity : Activity() {
         box.addView(label("API 토큰"))
         tokenInput = EditText(this).apply {
             setTextSize(16f)
+            setTextColor(Palette.TEXT)
+            setHintTextColor(Palette.SUB_2)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setSingleLine(false)
             hint = "지미가 알려준 긴 비밀 코드"
@@ -83,7 +87,7 @@ class SettingsActivity : Activity() {
         box.addView(label("SD 카드 폴더"))
         treeText = TextView(this).apply {
             textSize = 16f
-            setTextColor(Color.parseColor("#334155"))
+            setTextColor(Palette.SUB)
             setPadding(0, dp(4), 0, dp(8))
         }
         box.addView(treeText)
@@ -94,6 +98,8 @@ class SettingsActivity : Activity() {
         box.addView(label("주제 폴더 이름"))
         categoryInput = EditText(this).apply {
             setTextSize(16f)
+            setTextColor(Palette.TEXT)
+            setHintTextColor(Palette.SUB_2)
             inputType = InputType.TYPE_CLASS_TEXT
             setSingleLine(false)
         }
@@ -113,7 +119,7 @@ class SettingsActivity : Activity() {
         box.addView(card("사진과 개인정보", "· 원본 사진은 서울 서버로 보내지 않습니다. 썸네일(긴 변 640px)과 사진 정보만 보내 지미가 분류에 씁니다.\n· 정리가 끝나면 [서버 썸네일 지우기]로 서버에서도 지웁니다.\n· 구글 드라이브 백업은 사용자가 직접 누를 때만 올라갑니다."))
         statusText = TextView(this).apply {
             textSize = 16f
-            setTextColor(Color.parseColor("#1E3A8A"))
+            setTextColor(Palette.ACCENT)
             setPadding(0, dp(10), 0, 0)
         }
         box.addView(statusText)
@@ -244,14 +250,14 @@ class SettingsActivity : Activity() {
         this.text = text
         textSize = 18f
         setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.parseColor("#0B1220"))
+        setTextColor(Palette.TEXT)
         setPadding(0, dp(10), 0, dp(2))
     }
 
     private fun hint(text: String) = TextView(this).apply {
         this.text = text
         textSize = 14f
-        setTextColor(Color.parseColor("#475569"))
+        setTextColor(Palette.SUB)
         setPadding(0, dp(4), 0, dp(6))
     }
 
@@ -263,27 +269,23 @@ class SettingsActivity : Activity() {
 
     private fun divider() = android.view.View(this).apply {
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
-        setBackgroundColor(Color.parseColor("#CBD5E1"))
+        setBackgroundColor(Palette.DIVIDER)
     }
 
     private fun card(title: String, body: String): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(14), dp(12), dp(14), dp(12))
-        background = GradientDrawable().apply {
-            setColor(Color.WHITE)
-            cornerRadius = dp(12).toFloat()
-            setStroke(dp(1), Color.parseColor("#E2E8F0"))
-        }
+        background = roundedBackground(Palette.CARD, dp(16), Palette.DIVIDER)
         addView(TextView(this@SettingsActivity).apply {
             text = title
             textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#0B1220"))
+            setTextColor(Palette.TEXT)
         })
         addView(TextView(this@SettingsActivity).apply {
             text = body
             textSize = 15f
-            setTextColor(Color.parseColor("#334155"))
+            setTextColor(Palette.SUB)
             setPadding(0, dp(6), 0, 0)
         })
     }

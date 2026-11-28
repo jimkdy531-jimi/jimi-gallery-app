@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="albumGrid" type="id" />
+    <item name="albumBack" type="id" />
+    <item name="albumCard" type="id" />
+    <item name="cleanList" type="id" />
+</resources>

@@ -1,16 +1,21 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="navy">#0F172A</color>
-    <color name="navy_light">#1E293B</color>
-    <color name="accent">#2563EB</color>
+    <!-- v1.0.5: 삼성 갤러리(One UI) 스타일 다크 팔레트 -->
+    <color name="bg">#000000</color>
+    <color name="navy">#000000</color>
+    <color name="navy_light">#141416</color>
+    <color name="accent">#4C8DFF</color>
     <color name="accent_dark">#1D4ED8</color>
-    <color name="surface">#FFFFFF</color>
-    <color name="surface_dim">#F1F5F9</color>
-    <color name="text_primary">#0B1220</color>
-    <color name="text_secondary">#334155</color>
-    <color name="text_on_dark">#F8FAFC</color>
-    <color name="danger">#B91C1C</color>
-    <color name="ok_green">#15803D</color>
-    <color name="warn_amber">#B45309</color>
-    <color name="divider">#CBD5E1</color>
+    <color name="accent_soft">#16243D</color>
+    <color name="surface">#141416</color>
+    <color name="surface_dim">#000000</color>
+    <color name="card">#141416</color>
+    <color name="card_alt">#1C1C1F</color>
+    <color name="chip">#1F1F23</color>
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#A9A9B0</color>
+    <color name="text_on_dark">#FFFFFF</color>
+    <color name="danger">#FF6B6B</color>
+    <color name="ok_green">#4ADE80</color>
+    <color name="warn_amber">#FBBF24</color>
+    <color name="divider">#26262B</color>
 </resources>
