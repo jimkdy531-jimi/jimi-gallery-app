@@ -1,0 +1,71 @@
+# 지미 갤러리 (Jimi Gallery)
+
+김동윤 님의 폰 사진을 **날짜별·폴더별로 보고, SD 카드로 정리하고, 지미에게 분류를 맡기는** 안드로이드 앱입니다.
+
+- 설치 파일: Releases 의 `Jimi-Gallery-v1.0.0.apk`
+- 서울 서버 API: `https://3-36-0-31.sslip.io/gallery` (health: `/gallery/health`)
+
+## 핵심 원칙
+
+- **원본 사진은 폰과 SD 카드에만 있습니다.** 서버에는 지미가 분류할 때 쓰는 썸네일(긴 변 640px, JPEG 70)과 사진 정보만 올라가고, 정리가 끝나면 앱에서 서버 썸네일을 지울 수 있습니다.
+- 구글 드라이브 백업은 사용자가 직접 누를 때만 동작합니다(서울 서버 대기열 경유 또는 폰의 드라이브 앱 공유).
+- API 토큰·서명 키는 코드/저장소에 넣지 않습니다. 토큰은 앱 설정 화면에서 입력하고 폰에만 저장됩니다.
+
+## 기능
+
+| 탭 | 기능 |
+| --- | --- |
+| 사진 | 날짜별·폴더별 묶음 보기, 필터(전체/중요/스크린샷/큰 사진), 길게 눌러 여러 장 선택 후 지미·SD·드라이브·삭제 |
+| 폴더 | 버킷별 장수·용량, 눌러서 그 폴더만 보기 |
+| 정리 | 중복·유사 사진(크기+촬영시각+해상도), 스크린샷, 10MB 이상 큰 사진, SD 카드 폴더 지정 |
+| 지미 | 썸네일 업로드 → 정리안 불러오기 → SD 카드에 적용, 중요 ★ 드라이브 백업, 세션(서버 썸네일) 삭제 |
+| 사진 크게 보기 | 좌우 밀기 이전·다음, 위로 밀기 삭제, 아래로 밀기 닫기, ★ 중요, 드라이브 공유 |
+
+큰 글씨(15~22sp), 높은 대비, 한국어 UI — 노안에 맞춘 화면입니다. Android 8.0(API 26) 이상.
+
+## SD 카드 정리 방식
+
+1. 설정 → **SD 카드 폴더 고르기** (SAF `ACTION_OPEN_DOCUMENT_TREE`)로 폴더를 한 번 지정합니다.
+2. 앱이 그 아래 `가족`, `부동산·토지`, `세방·업무`, `영수증·계약서`, `차량·버스`, `일상`, `스크린샷` 폴더를 만들고 사진을 복사합니다.
+3. 복사가 끝난 원본만 Android 의 `MediaStore.createDeleteRequest` 확인 창을 거쳐 삭제합니다(사용자가 취소하면 원본 유지).
+
+## 서버 API (요약)
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| GET | `/health` | 상태(인증 없음) |
+| POST | `/sessions` | 세션 생성 |
+| POST | `/sessions/{id}/photos` | 썸네일+메타데이터 업로드 |
+| GET | `/sessions/{id}/photos` | 사진 목록 |
+| GET | `/sessions/{id}/photos/{pid}/thumb.jpg` | 썸네일 |
+| GET/POST | `/sessions/{id}/plan` | 지미 정리안 조회/작성 |
+| POST | `/sessions/{id}/complete` | 적용 완료 표시 |
+| DELETE | `/sessions/{id}` | 세션·썸네일 삭제 |
+| GET | `/sessions/pending` | 정리안이 필요한 세션 |
+| POST | `/drive` → `PUT /drive/{id}?offset=` → `/finish` | 고화질 백업 대기열 |
+| GET | `/drive/{id}/data` | 지미가 내려받아 드라이브로 업로드 |
+
+모든 요청(health 제외)은 `X-API-Token` 헤더가 필요합니다.
+
+## 빌드
+
+```bash
+# 로컬
+printf 'storeFile=keystore/jimi-gallery.p12\nstorePassword=...\nkeyAlias=jimigallery\nkeyPassword=...\n' > keystore.properties
+gradle :app:testReleaseUnitTest :app:assembleRelease
+```
+
+GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 릴리스 APK → GitHub Release(`v1.0.0`)까지 자동으로 합니다.
+
+## 구조
+
+```
+app/src/main/java/com/kimdongyun/jimigallery/
+  core/            순수 로직(JSON, 분류, 중복 탐지, 정리안 파싱, 업로드 계산) — JVM 단위 테스트 대상
+  MainActivity     사진·폴더·정리·지미 4탭
+  PhotoActivity    사진 크게 보기(스와이프)
+  SettingsActivity 서버 주소·토큰·SD 폴더·폴더 이름
+  SdCardStore      SAF 폴더 생성·복사
+  JimiClient       서울 서버 API
+  ThumbnailBuilder 썸네일 생성(640px/JPEG 70)
+```

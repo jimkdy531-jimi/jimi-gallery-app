@@ -1,0 +1,64 @@
+package com.kimdongyun.jimigallery.core
+
+/** 사진 한 장의 메타데이터. Android 클래스에 기대지 않아 단위 테스트가 가능하다. */
+data class PhotoInfo(
+    val id: Long,
+    val uriString: String,
+    val name: String,
+    val mime: String,
+    val takenAt: Long,
+    val modifiedAt: Long,
+    val size: Long,
+    val width: Int,
+    val height: Int,
+    val bucket: String,
+    val relPath: String
+) {
+    /** 촬영일이 없으면 수정일을 쓴다. */
+    val time: Long get() = if (takenAt > 0) takenAt else modifiedAt
+
+    val isScreenshot: Boolean
+        get() = name.startsWith("Screenshot", true) ||
+            name.contains("스크린샷") ||
+            bucket.contains("Screenshot", true) ||
+            bucket.contains("스크린샷")
+
+    val pixels: Long get() = width.toLong() * height.toLong()
+}
+
+/** 지미(서버)에게 올리는 업로드 단위. */
+data class UploadItem(
+    val photo: PhotoInfo,
+    val thumbBase64: String,
+    val thumbBytes: Int,
+    val categoryGuess: String
+)
+
+/** 앱이 서버에서 받은 정리안 한 줄. */
+data class PlanItem(
+    val photoId: String,
+    val folder: String,
+    val action: String, // move | keep | delete | drive
+    val note: String,
+    val driveBackup: Boolean
+)
+
+data class Plan(
+    val summary: String,
+    val createdAt: String,
+    val items: List<PlanItem>
+) {
+    fun countByFolder(): Map<String, Int> {
+        val m = LinkedHashMap<String, Int>()
+        for (it in items) {
+            if (it.folder.isNotBlank() && it.action != "delete") {
+                m[it.folder] = (m[it.folder] ?: 0) + 1
+            }
+        }
+        return m
+    }
+
+    fun countAction(action: String): Int = items.count { it.action == action }
+
+    fun driveTargets(): List<PlanItem> = items.filter { it.driveBackup || it.action == "drive" }
+}

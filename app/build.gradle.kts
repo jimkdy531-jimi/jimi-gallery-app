@@ -1,0 +1,75 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+// 서명 키는 저장소에 두지 않는다.
+// 로컬 빌드: 프로젝트 루트의 keystore.properties, CI: 환경변수(JIMI_KEYSTORE_*).
+val ksProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
+fun secret(key: String, envName: String): String? =
+    (ksProps.getProperty(key) ?: System.getenv(envName))?.takeIf { it.isNotBlank() }
+
+val ksFile = secret("storeFile", "JIMI_KEYSTORE_FILE")?.let { rootProject.file(it) }
+val ksPassword = secret("storePassword", "JIMI_KEYSTORE_PASSWORD")
+val ksAlias = secret("keyAlias", "JIMI_KEY_ALIAS") ?: "jimigallery"
+val ksKeyPassword = secret("keyPassword", "JIMI_KEY_PASSWORD") ?: ksPassword
+
+android {
+    namespace = "com.kimdongyun.jimigallery"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.kimdongyun.jimigallery"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        if (ksFile != null && ksFile.exists() && ksPassword != null) {
+            create("release") {
+                storeFile = ksFile
+                storePassword = ksPassword
+                keyAlias = ksAlias
+                keyPassword = ksKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+    packaging {
+        resources.excludes += setOf("META-INF/*.kotlin_module")
+    }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}

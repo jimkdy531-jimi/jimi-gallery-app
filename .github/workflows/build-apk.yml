@@ -1,0 +1,51 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Keystore 확인
+        env:
+          JIMI_KEYSTORE_BASE64: ${{ secrets.JIMI_KEYSTORE_BASE64 }}
+          JIMI_KEYSTORE_PASSWORD: ${{ secrets.JIMI_KEYSTORE_PASSWORD }}
+        run: |
+          echo "keystore secret: $([ -n "$JIMI_KEYSTORE_BASE64" ] && echo present || echo MISSING)"
+          echo "password secret: $([ -n "$JIMI_KEYSTORE_PASSWORD" ] && echo present || echo MISSING)"
+
+      - name: Build release APK
+        env:
+          JIMI_KEYSTORE_BASE64: ${{ secrets.JIMI_KEYSTORE_BASE64 }}
+          JIMI_KEYSTORE_PASSWORD: ${{ secrets.JIMI_KEYSTORE_PASSWORD }}
+        run: bash ci/build.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jimi-Gallery-v1.0.0
+          path: out/Jimi-Gallery-v1.0.0.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ci/publish.sh
