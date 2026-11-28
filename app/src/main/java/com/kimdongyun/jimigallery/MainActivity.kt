@@ -887,6 +887,10 @@ class MainActivity : Activity() {
             toast("이미 지미에게 보내는 중입니다. 위 진행률을 봐 주세요.")
             return
         }
+        if (busy) {
+            toast("지금 다른 작업 중입니다(사진 옮기기·복사). 끝난 뒤 다시 눌러 주세요.")
+            return
+        }
         askNotificationPermissionIfNeeded()
         val ids = list.map { it.id }.toLongArray()
         val prev = jobStore.load()
