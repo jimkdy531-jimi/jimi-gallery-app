@@ -175,5 +175,10 @@ class EditSpecTest {
         assertEquals("Pictures/JimiGallery/", EditNames.copyFolder(""))
         assertEquals("DCIM/가족/", EditNames.copyFolder("DCIM/가족"))
         assertEquals("DCIM/가족/", EditNames.copyFolder("DCIM/가족/"))
+        // SD 카드의 '지미정리/…' 처럼 MediaStore 공용 폴더가 아닌 곳은 Pictures/JimiGallery 로.
+        assertEquals("Pictures/JimiGallery/", EditNames.copyFolder("지미정리/가족·생활 2016-2017/"))
+        assertEquals("Pictures/편집/", EditNames.copyFolder("Pictures/편집"))
+        assertTrue(EditNames.isPublicFolder("DCIM/카메라"))
+        assertFalse(EditNames.isPublicFolder("지미정리/카메라"))
     }
 }

@@ -87,12 +87,11 @@ class PhotoRendererTest {
     @Test
     fun rotateThenCropKeepsTheSameCornerOfThePhoto() {
         // 90도 돌린 뒤 자르기 — 자르기 영역도 같이 돌아가므로 같은 부분이 남는다.
-        var spec = EditSpec(crop = CropRect(0f, 0f, 0.5f, 1f)).withRotationAdded(90)
+        val spec = EditSpec(crop = CropRect(0f, 0f, 0.5f, 1f)).withRotationAdded(90)
         // 왼쪽 절반을 잘라 두고 90도 돌리면, 그 부분은 위쪽 절반이 된다.
         assertEquals(0f, spec.crop.left, 0.0001f)
         assertEquals(0f, spec.crop.top, 0.0001f)
         assertEquals(1f, spec.crop.right, 0.0001f)
         assertEquals(0.5f, spec.crop.bottom, 0.0001f)
-        spec = spec.withCrop(CropRect())
     }
 }

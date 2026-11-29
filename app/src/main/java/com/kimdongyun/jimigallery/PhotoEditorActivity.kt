@@ -669,6 +669,23 @@ class PhotoEditorActivity : ComponentActivity() {
     /** 사본 저장 — 원본은 그대로. (저장한 바이트 수, MediaStore id) */
     private fun writeCopy(bmp: Bitmap): Pair<Int, Long>? {
         val folder = EditNames.copyFolder(relPath)
+        // 원본 폴더가 MediaStore 공용 폴더가 아니면(SD 카드의 '지미정리/…' 등)
+        // Pictures/JimiGallery 로 한 번 더 시도한다.
+        val candidates = listOf(folder, EditNames.FALLBACK_FOLDER).distinct()
+        var lastError: Exception? = null
+        for (target in candidates) {
+            try {
+                val saved = insertCopy(bmp, target)
+                if (saved != null) return saved
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        if (lastError != null) throw lastError
+        return null
+    }
+
+    private fun insertCopy(bmp: Bitmap, folder: String): Pair<Int, Long>? {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, EditNames.copyName(displayName))
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")

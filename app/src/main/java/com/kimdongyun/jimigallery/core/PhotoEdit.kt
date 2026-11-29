@@ -324,15 +324,41 @@ object EditNames {
     fun copyName(originalName: String, at: java.util.Date = java.util.Date()): String {
         val dot = originalName.lastIndexOf('.')
         val base = if (dot > 0) originalName.substring(0, dot) else originalName
-        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.KOREA).format(at)
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.KOREA).apply {
+            // 기기 시간대와 상관없이 한국 시간으로 이름을 붙인다(테스트·다른 기기에서도 같은 규칙).
+            timeZone = java.util.TimeZone.getTimeZone("Asia/Seoul")
+        }.format(at)
         val safeBase = base.map { if (RESERVED.contains(it)) '_' else it }.joinToString("").take(80)
         return "${safeBase}_편집_$stamp.jpg"
     }
 
     /** 사본을 둘 폴더. 원본 폴더가 있으면 그곳, 없으면 `Pictures/JimiGallery`. */
     fun copyFolder(relPath: String): String {
-        val p = relPath.trim().trimStart('/')
-        return if (p.isEmpty()) "Pictures/JimiGallery/" else if (p.endsWith("/")) p else "$p/"
+        val p = normalize(relPath)
+        return when {
+            p.isEmpty() -> FALLBACK_FOLDER
+            isPublicFolder(p) -> if (p.endsWith("/")) p else "$p/"
+            else -> FALLBACK_FOLDER
+        }
+    }
+
+    /** MediaStore 가 받아 주는 공용 폴더(Android 10+ 의 RELATIVE_PATH 상위 폴더). */
+    private val TOP_FOLDERS = setOf(
+        "DCIM", "Pictures", "Movies", "Music", "Download", "Downloads", "Documents",
+        "Podcasts", "Ringtones", "Alarms", "Notifications", "Audiobooks", "Recordings"
+    )
+
+    /** MediaStore 의 RELATIVE_PATH 로 쓸 수 없는 폴더(SD 카드의 `지미정리/…` 등)일 때 쓰는 곳. */
+    const val FALLBACK_FOLDER = "Pictures/JimiGallery/"
+
+    private fun normalize(relPath: String): String =
+        relPath.trim().trim('/').replace(Regex("/+"), "/")
+
+    /** 첫 칸이 공용 폴더 이름이면 그 안에 저장할 수 있다. */
+    fun isPublicFolder(relPath: String): Boolean {
+        val p = normalize(relPath)
+        if (p.isEmpty()) return false
+        return TOP_FOLDERS.contains(p.substringBefore('/'))
     }
 
     fun bytesLabel(bytes: Int): String = when {
