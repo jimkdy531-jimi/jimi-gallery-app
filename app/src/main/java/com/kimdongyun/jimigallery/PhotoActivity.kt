@@ -49,6 +49,7 @@ class PhotoActivity : ComponentActivity() {
         private const val EXTRA_IDS = "photo_ids"
         private const val REQ_WRITE = 203
         private const val REQ_DELETE = 201
+        private const val REQ_EDIT = 204
 
         fun start(activity: ComponentActivity, photoId: Long, ids: List<Long>, requestCode: Int) {
             val i = Intent(activity, PhotoActivity::class.java)
@@ -233,6 +234,7 @@ class PhotoActivity : ComponentActivity() {
         }
         heart = iconAction(R.drawable.ic_heart, "즐겨찾기") { toggleFavorite() }
         bar.addView(heart)
+        bar.addView(iconAction(R.drawable.ic_tune, "편집") { openEditor() })
         bar.addView(iconAction(R.drawable.ic_share, "공유") { shareCurrent() })
         bar.addView(iconAction(R.drawable.ic_trash, "휴지통") { trashCurrent() })
         bar.addView(iconAction(R.drawable.ic_edit, "폴더 이동·이름 변경") { showEditMenu() })
@@ -349,6 +351,39 @@ class PhotoActivity : ComponentActivity() {
             null
         } catch (e: OutOfMemoryError) {
             null
+        }
+    }
+
+    // ---------------------------------------------------------------- 편집
+    private fun openEditor() {
+        val p = list.getOrNull(index) ?: return
+        if (p.isVideo) {
+            toast("동영상은 편집할 수 없습니다")
+            return
+        }
+        video.pause()
+        PhotoEditorActivity.start(this, p, REQ_EDIT)
+    }
+
+    /** 편집 결과 — 사본이면 그 사본으로, 덮어쓰기면 지금 사진을 새로 읽어 보여 준다. */
+    private fun afterEditResult(newId: Long) {
+        changed = true
+        if (newId > 0) {
+            Thread {
+                val fresh = runCatching { repo.loadMediaByIds(listOf(newId)).firstOrNull() }.getOrNull()
+                runOnUiThread {
+                    if (fresh != null) {
+                        list = list + fresh
+                        index = list.size - 1
+                        applyViewer()
+                    } else {
+                        applyViewer()
+                    }
+                }
+            }.start()
+        } else {
+            val cur = list.getOrNull(index)
+            if (cur != null) afterEdit(cur, "사진을 새로 읽었습니다") else applyViewer()
         }
     }
 
@@ -652,6 +687,12 @@ class PhotoActivity : ComponentActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_EDIT) {
+            if (resultCode == RESULT_OK) {
+                afterEditResult(data?.getLongExtra(PhotoEditorActivity.EXTRA_NEW_ID, 0L) ?: 0L)
+            }
+            return
+        }
         if (requestCode == REQ_WRITE) {
             val values = pendingWriteValues
             val uri = pendingWriteUri

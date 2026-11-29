@@ -35,6 +35,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import com.kimdongyun.jimigallery.core.AlbumTitle
 import com.kimdongyun.jimigallery.core.CategoryClassifier
 import com.kimdongyun.jimigallery.core.DupFinder
 import com.kimdongyun.jimigallery.core.MediaGroup
@@ -678,6 +679,10 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------------------------------------------------------------- tab 2: 앨범
+    /**
+     * 앨범 한 칸. [title] 은 실제 폴더 이름(예: `05 가족·생활 2016-2017`),
+     * [parts] 는 연도를 뺀 표시용 이름이다(v2.1.0 — 뒤에 있던 연도가 잘리지 않게).
+     */
     private data class Album(
         val title: String,
         val count: Int,
@@ -686,7 +691,12 @@ class MainActivity : ComponentActivity() {
         val photos: List<PhotoInfo>,
         val smart: Boolean = false,
         val isTrash: Boolean = false
-    )
+    ) {
+        val parts: AlbumTitle = AlbumTitle.parse(title)
+
+        /** 카드에 큰 글씨로 쓸 이름(연도 제외, 없으면 연도). */
+        val cardName: String get() = parts.name.ifBlank { parts.year ?: title }
+    }
 
     /** 앨범 탭 — 스마트 앨범 줄 + 폰 폴더 3열 카드. */
     private fun showAlbumsScreen() {
@@ -859,7 +869,7 @@ class MainActivity : ComponentActivity() {
             clipToOutline = true
             outlineProvider = ViewOutlineProvider.BACKGROUND
             isClickable = true
-            contentDescription = "앨범 ${a.title} ${a.count}장"
+            contentDescription = "앨범 ${a.parts.display} ${a.count}장"
             setOnClickListener { openAlbum(a) }
         }
         card.addView(View(this).apply {
@@ -895,6 +905,27 @@ class MainActivity : ComponentActivity() {
             background = bottomFade()
         })
 
+        // 연도 배지 — 폴더 이름 뒤에 있던 연도를 앞쪽(위)에 보여 준다.
+        val year = a.parts.year
+        if (year != null) {
+            card.addView(TextView(this).apply {
+                text = year
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                maxLines = 1
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                background = roundedBackground(Color.parseColor("#99000000"), dp(10), Color.parseColor("#33FFFFFF"))
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    setMargins(dp(8), dp(8), dp(8), 0)
+                }
+            })
+        }
+
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(8), dp(10), dp(9))
@@ -902,7 +933,7 @@ class MainActivity : ComponentActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
             ).apply { gravity = Gravity.BOTTOM }
         }
-        texts.addView(Ui.text(this, a.title, 15f, Palette.TEXT, bold = true, maxLines = 2, ellipsizeEnd = true).apply {
+        texts.addView(Ui.text(this, a.cardName, 15f, Palette.TEXT, bold = true, maxLines = 2, ellipsizeEnd = true).apply {
             setShadowLayer(4f, 0f, 1f, Color.BLACK)
         })
         texts.addView(Ui.text(this, "${a.count}장", 12f, Palette.SUB).apply {
@@ -926,7 +957,7 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(Palette.BG)
         }
         content.addView(root, matchParent())
-        setHeader(a.title, "${a.photos.size}장 · ${TextUtil.formatBytes(a.bytes)}")
+        setHeader(a.parts.display.ifBlank { a.title }, "${a.photos.size}장 · ${TextUtil.formatBytes(a.bytes)}")
 
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# GitHub Actions 용 릴리스 빌드 (지미 갤러리 v2.0.0)
+# GitHub Actions 용 릴리스 빌드 (지미 갤러리 v2.1.0)
 # 서명 키는 저장소에 넣지 않는다.
 #   - 시크릿 JIMI_KEYSTORE_BASE64/JIMI_KEYSTORE_PASSWORD 가 있으면 그 키로 서명
 #   - 없으면 Gradle 기본(debug) 키로 빌드해 '빌드 성공'을 확인하고, 배포용 APK 는
 #     배포 담당이 릴리스 키로 다시 서명해 올린다.
 set -euo pipefail
 
-APP_VERSION="2.0.0"
+APP_VERSION="2.1.0"
 APK_NAME="Jimi-Gallery-v${APP_VERSION}.apk"
 
 if [ -n "${JIMI_KEYSTORE_BASE64:-}" ] && [ -n "${JIMI_KEYSTORE_PASSWORD:-}" ]; then

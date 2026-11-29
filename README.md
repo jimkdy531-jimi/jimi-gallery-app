@@ -2,7 +2,7 @@
 
 김동윤 님의 폰 사진을 **삼성 갤러리처럼 매일 보고, SD 카드로 정리하고, 지미에게 분류를 맡기는** 안드로이드 앱입니다.
 
-- 설치 파일: Releases 의 `Jimi-Gallery-v2.0.0.apk` (v1.0.x 와 같은 패키지·같은 키로 서명 → 덮어쓰기 업데이트)
+- 설치 파일: Releases 의 `Jimi-Gallery-v2.1.0.apk` (같은 패키지·같은 키로 서명 → 덮어쓰기 업데이트)
 - 서울 서버 API: `https://3-36-0-31.sslip.io/gallery` (health: `/gallery/health`)
 
 ## 핵심 원칙
@@ -20,15 +20,15 @@
 - 길게 누르기 전에 손가락이 움직이면 일반 스크롤로 처리되어 드래그 선택이 시작되지 않습니다.
 - 드래그 중에는 목록을 다시 만들지 않고 보이는 칸의 ✓ 표시만 켜고 끕니다(손가락 밑 칸이 사라져 제스처가 끊기는 것을 막습니다).
 
-## 기능 (v2.0.0)
+## 기능 (v2.1.0)
 
 | 탭 | 기능 |
 | --- | --- |
 | 사진 | 날짜 묶음 그리드(`오늘`·`어제`·날짜), **핀치로 3·4·5열**, **일/월/연도 보기**, 유형 칩(전체·사진·동영상·즐겨찾기·스크린샷), 검색(이름·폴더·연도·월·날짜·유형), **길게 눌러 끌면 지나간 사진이 한꺼번에 선택**, 선택 바에서 즐겨찾기·공유·지미·SD·드라이브·휴지통 |
-| 앨범 | 스마트 앨범(**전체 사진·동영상·즐겨찾기·스크린샷·휴지통**) + 폰 폴더 3열 정사각 둥근 카드, 눌러서 그 앨범만 보기 |
+| 앨범 | 스마트 앨범(**전체 사진·동영상·즐겨찾기·스크린샷·휴지통**) + 폰 폴더 3열 정사각 둥근 카드, **연도는 위 배지 + 이름은 두 줄**(긴 이름·뒤쪽 연도가 잘리지 않음), 눌러서 그 앨범만 보기 |
 | 정리 | 비울 수 있는 공간 요약, 중복·유사 사진(크기+촬영시각+해상도), 스크린샷, 10MB 이상 큰 사진, 휴지통, SD 카드 폴더 지정 |
 | 지미 | 진행 상황 카드(진행 바·퍼센트·건수), 썸네일 업로드 → 정리안 불러오기 → SD 카드에 적용, 즐겨찾기(★) 드라이브 백업, 세션(서버 썸네일) 삭제 |
-| 보기 | 좌우 스와이프 이전·다음, 핀치 줌·두 번 탭, 아래로 밀어 닫기, 위로 밀어 EXIF 정보, 동영상 내장 플레이어(재생·시크·음소거·시간), 즐겨찾기·공유·휴지통·폴더 이동/이름 변경 |
+| 보기 | 좌우 스와이프 이전·다음, 핀치 줌·두 번 탭, **확대 중에는 이동만(확대 유지)**, 아래로 밀어 닫기, 위로 밀어 EXIF 정보, 동영상 내장 플레이어(재생·시크·음소거·시간), 즐겨찾기·**편집**·공유·휴지통·폴더 이동/이름 변경 |
 
 ## 백그라운드 업로드 (v1.0.1)
 
@@ -49,6 +49,15 @@
    - **지정한 폴더 안(SD 카드)에 이미 있는 원본은 `DocumentsContract.moveDocument` 로 복사 없이 폴더만 옮깁니다.**
    - 다른 저장소(폰 내부)의 사진은 복사하고, 대상 폴더에 같은 이름·크기의 파일이 이미 있으면 건너뜁니다.
 3. 정리가 끝난 원본만 Android 의 `MediaStore.createDeleteRequest` 확인 창을 거쳐 삭제합니다(사용자가 취소하면 원본 유지).
+
+## 사진 편집 (v2.1.0)
+
+- 뷰어 아래 알약 메뉴의 **편집**(`ic_tune`)에서 `PhotoEditorActivity` 가 열린다.
+- 90도 회전(좌/우), 좌우 반전, 자르기(자유·1:1·4:3·16:9, 모서리·변 손잡이), 밝기·대비·채도 슬라이더.
+- **사본으로 저장**(원본 폴더 또는 `Pictures/JimiGallery`, `이름_편집_날짜.jpg`)이 기본이고,
+  원본 덮어쓰기는 Android 11+ 에서 `MediaStore.createWriteRequest` 확인창을 거친다.
+- 미리보기와 저장이 `PhotoRenderer` 하나를 쓰고, 회전·자르기 값은 `core/PhotoEdit.kt`(`EditSpec`·`CropRect`·`CropMath`)에
+  들어 있어 화면 없이도 계산을 테스트한다.
 
 ## 화면 구성 (v2.0.0)
 
@@ -113,7 +122,7 @@ printf 'storeFile=keystore/jimi-gallery.p12\nstorePassword=...\nkeyAlias=jimigal
 gradle :app:testReleaseUnitTest :app:assembleRelease
 ```
 
-GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v1.0.6`)까지 자동으로 합니다.
+GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PASSWORD` 를 사용해 테스트 → 린트 → 릴리스 APK → GitHub Release(`v2.1.0`)까지 자동으로 합니다.
 
 > 이 개발 환경처럼 Maven 다운로드가 막힌 곳에서 로컬 빌드할 때는 SDK 의 aapt2 를 지정합니다:
 > `gradle :app:assembleRelease --offline -Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/34.0.0/aapt2`
@@ -129,9 +138,12 @@ GitHub Actions(`Build APK`)는 secrets `JIMI_KEYSTORE_BASE64`, `JIMI_KEYSTORE_PA
 
 ```
 app/src/main/java/com/kimdongyun/jimigallery/
-  core/            순수 로직(JSON, 분류, 중복 탐지, 정리안 파싱, 업로드 계산, 진행률 문구) — JVM 단위 테스트 대상
+  core/            순수 로직(JSON, 분류, 중복 탐지, 정리안 파싱, 업로드 계산, 진행률 문구, 앨범 이름 연도, 편집 계산) — JVM 단위 테스트 대상
   MainActivity     사진·폴더·정리·지미 4탭
-  PhotoActivity    사진 크게 보기(스와이프)
+  PhotoActivity    사진 크게 보기(스와이프·확대 이동)
+  PhotoEditorActivity 사진 편집(회전·반전·자르기·밝기/대비/채도, 사본/덮어쓰기 저장)
+  CropOverlayView  자르기 손잡이·비율 고정 화면
+  PhotoRenderer    편집 값을 사진에 그리는 한 곳(미리보기=저장)
   SettingsActivity 서버 주소·토큰·SD 폴더·폴더 이름
   SdCardStore      SAF 폴더 생성·복사
   JimiClient       서울 서버 API
