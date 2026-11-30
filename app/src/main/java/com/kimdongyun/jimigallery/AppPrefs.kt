@@ -50,6 +50,13 @@ class AppPrefs(context: Context) {
 
     fun isFavorite(id: Long): Boolean = favoriteIds().contains(id.toString())
 
+    /** 즐겨찾기 번호만 모은 집합 — 그리드가 칸마다 문자열을 쪼개지 않도록 한 번만 읽는다. */
+    fun favoriteLongIds(): Set<Long> =
+        sp.getString(KEY_IMPORTANT, "")
+            ?.split(',', '\u0001')
+            ?.mapNotNullTo(HashSet()) { it.trim().toLongOrNull() }
+            ?: emptySet()
+
     /** 예전 이름 호환 — '중요'는 즐겨찾기와 같은 뜻이다. */
     fun isImportant(id: Long): Boolean = isFavorite(id)
 

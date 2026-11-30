@@ -104,7 +104,8 @@ class GalleryV2UiTest {
     }
 
     private fun firstHeader(a: MainActivity): String {
-        val row = adapter(a).rows.firstOrNull()
+        // v2.2.1 — 목록 첫 줄은 대표 사진 배너(Row.Hero)일 수 있다. 머리글 줄을 찾는다.
+        val row = adapter(a).rows.firstOrNull { it !is GalleryListAdapter.Row.Hero }
         return (row as? GalleryListAdapter.Row.Header)?.title ?: "(머리글 없음: $row)"
     }
 

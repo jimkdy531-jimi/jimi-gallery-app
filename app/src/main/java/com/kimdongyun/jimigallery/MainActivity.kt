@@ -493,20 +493,8 @@ class MainActivity : ComponentActivity() {
     private fun onGridScrolled(view: AbsListView, firstVisible: Int) {
         val top = view.getChildAt(0)?.top ?: 0
         collapseHeader(firstVisible > 0 || top < -dp(6))
-        // v2.2.0 — 맨 위 히어로 배너는 스크롤하면 접힌다(그리드에 자리를 내준다).
-        val hero = heroView
-        if (hero != null) {
-            val hide = firstVisible > 0 || top < -dp(6)
-            if (hide && hero.visibility == View.VISIBLE) {
-                hero.animate().alpha(0f).setDuration(120L).withEndAction {
-                    if (heroView === hero) hero.visibility = View.GONE
-                }.start()
-            } else if (!hide && hero.visibility != View.VISIBLE) {
-                hero.visibility = View.VISIBLE
-                hero.alpha = 0f
-                hero.animate().alpha(1f).setDuration(160L).start()
-            }
-        }
+        // v2.2.1 — 히어로 배너는 이제 목록의 첫 줄이라 스크롤에 따라 저절로 올라간다.
+        // (예전처럼 여기서 감추거나 펼치면 목록 높이가 바뀌어 그 자리에서 화면이 튀었다)
     }
 
     // ---------------------------------------------------------------- tab 1: 사진
@@ -523,10 +511,9 @@ class MainActivity : ComponentActivity() {
         setHeader("사진", photoHeaderLine())
 
         // 삼성 갤러리처럼 맨 위에 대표 사진 히어로 배너(최근 항목).
-        photoHero()?.let { hero ->
-            heroView = hero
-            root.addView(hero)
-        }
+        // v2.2.1 — 목록 밖에 두고 감추면 높이가 바뀌며 튀므로, 목록의 첫 줄로 넣어 함께 스크롤한다.
+        val hero = photoHero()
+        heroView = hero
 
         root.addView(chipsRow())
 
@@ -536,7 +523,7 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val grid = buildGrid(filtered)
+        val grid = buildGrid(filtered, hero = hero)
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         Ui.riseIn(grid)
     }
@@ -552,9 +539,8 @@ class MainActivity : ComponentActivity() {
         val images = media.count { !it.isVideo }
         val videos = media.count { it.isVideo }
         val card = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(186)
-            ).apply { setMargins(dp(6), dp(2), dp(6), dp(4)) }
+            // v2.2.1 — 목록의 첫 줄로 들어가므로 높이는 카드가 스스로 정한다(최소 높이).
+            minimumHeight = dp(186)
             background = roundedBackground(Palette.SURFACE_2, dp(18))
             clipToOutline = true
             outlineProvider = ViewOutlineProvider.BACKGROUND
@@ -719,7 +705,7 @@ class MainActivity : ComponentActivity() {
         if (ad != null && currentTab == TAB_PHOTOS && albumDetail == null && cleanScreen == null && !trashScreen) {
             screenPhotos = filtered
             ad.updateLayout(columns, cellPx())
-            ad.rows = buildRows(filtered)
+            ad.rows = screenRows(filtered)
             countChip?.text = "${filtered.size}개"
             headerSubtitle.text = photoHeaderLine()
         } else {
@@ -731,8 +717,17 @@ class MainActivity : ComponentActivity() {
         GalleryListAdapter.toRows(MediaGrouping.groups(list, viewMode, order = photoOrder), columns)
 
     /** 그리드 하나를 만들고 스크롤·핀치·드래그 선택을 연결한다. */
-    private fun buildGrid(list: List<PhotoInfo>, groups: List<MediaGroup>? = null): PinchGridView {
-        val grid = PinchGridView(this)
+    private fun buildGrid(
+        list: List<PhotoInfo>,
+        groups: List<MediaGroup>? = null,
+        hero: View? = null
+    ): PinchGridView {
+        val grid = PinchGridView(this).apply {
+            // v2.2.1 — 스크롤할 때마다 화면 전체를 비트맵으로 구워 두는 캐시를 끈다.
+            // 저사양 기기에서는그 비트맵을 매 프레임 새로 만들어 오히려 끊겼다.
+            isScrollingCacheEnabled = false
+            cacheColorHint = Palette.BG
+        }
         val ad = GalleryListAdapter(
             this, thumbs, prefs, cellPx(),
             { p -> onPhotoClick(p) },
@@ -741,7 +736,8 @@ class MainActivity : ComponentActivity() {
             { p -> openViewer(p) }
         )
         ad.columns = columns
-        ad.rows = if (groups != null) GalleryListAdapter.toRows(groups, columns) else buildRows(list)
+        ad.hero = hero
+        ad.rows = screenRows(list, groups, hero)
         screenPhotos = list
         attachGrid(grid, ad)
         grid.columns = columns
@@ -753,6 +749,19 @@ class MainActivity : ComponentActivity() {
             }
         })
         return grid
+    }
+
+    /**
+     * 화면 앞에 놓을 줄 목록. v2.2.1 — 대표 사진 배너는 목록의 첫 줄([GalleryListAdapter.Row.Hero])로
+     * 들어간다. 목록 밖에서 보였다 감췄다 하면 그때마다 목록 높이가 바뀌어 스크롤이 튀었다.
+     */
+    private fun screenRows(
+        list: List<PhotoInfo>,
+        groups: List<MediaGroup>? = null,
+        hero: View? = heroView
+    ): List<GalleryListAdapter.Row> {
+        val rows = if (groups != null) GalleryListAdapter.toRows(groups, columns) else buildRows(list)
+        return if (hero != null) listOf(GalleryListAdapter.Row.Hero) + rows else rows
     }
 
     private fun onPhotoClick(p: PhotoInfo) {
