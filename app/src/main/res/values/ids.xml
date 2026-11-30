@@ -5,4 +5,14 @@
     <item name="albumCard" type="id" />
     <item name="cleanList" type="id" />
     <item name="selectOverlay" type="id" />
+    <item name="expandButton" type="id" />
+    <item name="selTopRow" type="id" />
+    <item name="selCreate" type="id" />
+    <item name="selShare" type="id" />
+    <item name="selDelete" type="id" />
+    <item name="selMore" type="id" />
+    <item name="selExtra" type="id" />
+    <item name="albumSelBar" type="id" />
+    <item name="selectCircle" type="id" />
+    <item name="heroBox" type="id" />
 </resources>

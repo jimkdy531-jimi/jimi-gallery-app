@@ -41,19 +41,21 @@ object MediaGrouping {
         list: List<PhotoInfo>,
         mode: ViewMode,
         now: Long = System.currentTimeMillis(),
-        tz: TimeZone = KST
+        tz: TimeZone = KST,
+        order: PhotoOrder = PhotoOrder.NEWEST
     ): List<MediaGroup> {
         if (list.isEmpty()) return emptyList()
         val buckets = LinkedHashMap<String, MutableList<PhotoInfo>>()
-        for (p in list.sortedByDescending { it.time }) {
+        // v2.2.0: 최신순·오래된순·이름순·크기순을 묶음 안에서도 지킨다.
+        for (p in order.apply(list)) {
             val key = keyOf(p.time, mode, tz)
             buckets.getOrPut(key) { ArrayList() }.add(p)
         }
-        return buckets.entries
-            .sortedByDescending { it.key }
-            .map { (key, photos) ->
-                MediaGroup(key, titleOf(photos.first().time, mode, now, tz), photos)
-            }
+        val byDate = buckets.entries.sortedBy { it.key }
+        val ordered = if (order.groupAscending()) byDate else byDate.reversed()
+        return ordered.map { (key, photos) ->
+            MediaGroup(key, titleOf(photos.first().time, mode, now, tz), photos)
+        }
     }
 
     /** 묶음 정렬에 쓰는 키. 문자열 비교만으로 최신이 앞에 오도록 만든다. */

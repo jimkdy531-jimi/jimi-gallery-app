@@ -122,6 +122,57 @@
                 android:textSize="16sp" />
         </LinearLayout>
 
+        <!--
+            v2.2.0 선택 모드 상단 캡슐 줄 — 삼성 갤러리와 같은 모양.
+            왼쪽 `○ 전체` 토글, 가운데 `N개 선택됨`, 오른쪽 `취소`.
+        -->
+        <LinearLayout
+            android:id="@+id/selTopRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@color/bg"
+            android:paddingStart="12dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="4dp"
+            android:visibility="gone">
+
+            <Button
+                android:id="@+id/selAll"
+                style="@style/ChipButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
+                android:drawableStart="@drawable/ic_check"
+                android:drawablePadding="6dp"
+                android:singleLine="true"
+                android:text="전체" />
+
+            <TextView
+                android:id="@+id/selCount"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="10dp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="0개 선택됨"
+                android:textColor="@color/text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/selClear"
+                style="@style/ChipButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
+                android:singleLine="true"
+                android:text="취소" />
+        </LinearLayout>
+
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
@@ -141,118 +192,55 @@
         </FrameLayout>
 
         <!--
-            선택 메뉴 바
-            1줄: 고른 장수 + 전체 선택/해제 + 닫기
-            2줄: 선택한 사진으로 할 일(즐겨찾기·공유·휴지통·SD로·드라이브·지미) — 가로 스크롤
-            큰 글씨에서도 잘리지 않도록 wrap_content + singleLine 으로 둔다.
+            v2.2.0 선택 모드 하단 알약 바 — 삼성 갤러리와 같은 모양.
+            보이는 칸: 만들기 · 공유 · 삭제 · 더보기(나머지 일은 더보기 안에).
+            지미·SD·드라이브·즐겨찾기 버튼은 더보기 메뉴가 눌러 준다(화면에는 숨김).
         -->
         <LinearLayout
             android:id="@+id/selectionBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:background="@drawable/bg_selection_bar"
+            android:layout_marginStart="28dp"
+            android:layout_marginEnd="28dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="6dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@drawable/bg_pill_bar"
+            android:elevation="10dp"
+            android:padding="4dp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/selExtra"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:orientation="horizontal"
             android:visibility="gone">
 
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:baselineAligned="false"
-                android:gravity="center_vertical"
-                android:paddingStart="18dp"
-                android:paddingEnd="6dp"
-                android:paddingTop="8dp">
+            <Button
+                android:id="@+id/selFav"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:text="즐겨찾기" />
 
-                <TextView
-                    android:id="@+id/selCount"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:maxLines="1"
-                    android:ellipsize="end"
-                    android:text="선택 0장"
-                    android:textColor="@color/accent"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
+            <Button
+                android:id="@+id/selJimi"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:text="지미에게" />
 
-                <Button
-                    android:id="@+id/selAll"
-                    style="@style/ChipButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="46dp"
-                    android:layout_marginStart="6dp"
-                    android:singleLine="true"
-                    android:text="전체 선택" />
+            <Button
+                android:id="@+id/selSd"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:text="SD로" />
 
-                <Button
-                    android:id="@+id/selClear"
-                    style="@style/ChipButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="46dp"
-                    android:layout_marginStart="4dp"
-                    android:singleLine="true"
-                    android:text="선택 해제" />
-            </LinearLayout>
-
-            <HorizontalScrollView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:scrollbars="none"
-                android:background="@color/card">
-
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
-                    android:paddingTop="4dp"
-                    android:paddingBottom="10dp">
-
-                    <Button
-                        android:id="@+id/selFav"
-                        style="@style/SelectionButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="46dp"
-                        android:text="즐겨찾기" />
-
-                    <Button
-                        android:id="@+id/selShare"
-                        style="@style/SelectionButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="46dp"
-                        android:text="공유" />
-
-                    <Button
-                        android:id="@+id/selJimi"
-                        style="@style/SelectionButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="46dp"
-                        android:text="지미에게" />
-
-                    <Button
-                        android:id="@+id/selSd"
-                        style="@style/SelectionButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="46dp"
-                        android:text="SD로" />
-
-                    <Button
-                        android:id="@+id/selDrive"
-                        style="@style/SelectionButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="46dp"
-                        android:text="드라이브" />
-
-                    <Button
-                        android:id="@+id/selDelete"
-                        style="@style/SelectionButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="46dp"
-                        android:text="휴지통" />
-                </LinearLayout>
-            </HorizontalScrollView>
+            <Button
+                android:id="@+id/selDrive"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:text="드라이브" />
         </LinearLayout>
 
         <TextView

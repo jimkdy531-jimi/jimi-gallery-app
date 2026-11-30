@@ -16,10 +16,26 @@ data class EditSpec(
     val flipH: Boolean = false,
     /** 자르기 영역 — 회전·반전된 사진 안에서 0~1 비율. */
     val crop: CropRect = CropRect(),
-    val adjust: AdjustSpec = AdjustSpec()
+    val adjust: AdjustSpec = AdjustSpec(),
+    /** v2.2.0: 필터 프리셋([FilterPreset.ALL] 안의 자리). 0 이면 원본. */
+    val filterIndex: Int = 0,
+    /** v2.2.0: 모자이크 영역(가린 곳). */
+    val mosaic: List<MosaicRegion> = emptyList(),
+    /** v2.2.0: 얹은 글자. */
+    val texts: List<TextStamp> = emptyList(),
+    /** v2.2.0: 손으로 그린 선. */
+    val strokes: List<DrawStroke> = emptyList()
 ) {
+    /** 지금 고른 필터. */
+    val filter: FilterPreset get() = FilterPreset.at(filterIndex)
+
     val isIdentity: Boolean
-        get() = rotation % 360 == 0 && !flipH && crop.isFull && adjust.isNeutral
+        get() = rotation % 360 == 0 && !flipH && crop.isFull && adjust.isNeutral &&
+            filter.isNeutral && mosaic.isEmpty() && texts.none { it.isUsable } &&
+            strokes.none { it.isUsable }
+
+    /** 편집(밝기·대비·채도)과 필터를 합친 색 행렬. */
+    fun colorMatrix(): FloatArray = filter.combinedWith(adjust)
 
     /** 회전만 되돌린 상태인지(자르기·색 조절은 남긴다). */
     fun withRotationAdded(degrees: Int): EditSpec {
@@ -34,6 +50,30 @@ data class EditSpec(
     fun withCrop(rect: CropRect): EditSpec = copy(crop = rect.normalized())
 
     fun withAdjust(value: AdjustSpec): EditSpec = copy(adjust = value)
+
+    fun withFilter(index: Int): EditSpec =
+        copy(filterIndex = index.coerceIn(0, FilterPreset.ALL.size - 1))
+
+    fun withMosaicAdded(region: MosaicRegion): EditSpec {
+        val clean = region.normalized()
+        return if (clean.isUsable) copy(mosaic = mosaic + clean) else this
+    }
+
+    fun withTextAdded(stamp: TextStamp): EditSpec {
+        val clean = stamp.normalized()
+        return if (clean.isUsable) copy(texts = texts + clean) else this
+    }
+
+    fun withStrokeAdded(stroke: DrawStroke): EditSpec =
+        if (stroke.isUsable) copy(strokes = strokes + stroke) else this
+
+    /** 마지막에 얹은 것 하나를 지운다(되돌리기). */
+    fun withLastStampRemoved(): EditSpec = when {
+        strokes.isNotEmpty() -> copy(strokes = strokes.dropLast(1))
+        texts.isNotEmpty() -> copy(texts = texts.dropLast(1))
+        mosaic.isNotEmpty() -> copy(mosaic = mosaic.dropLast(1))
+        else -> this
+    }
 
     /** 회전·반전만 되돌린다(자르기·색 조절 유지). */
     fun withoutOrientation(): EditSpec = copy(rotation = 0, flipH = false, crop = crop.unrotatedBack(rotation))
@@ -60,6 +100,10 @@ data class EditSpec(
         if (flipH) parts.add("좌우 반전")
         if (!crop.isFull) parts.add("자르기")
         if (!adjust.isNeutral) parts.add("밝기·대비·채도")
+        if (!filter.isNeutral) parts.add("필터 ${filter.name}")
+        if (mosaic.isNotEmpty()) parts.add("모자이크 ${mosaic.size}")
+        if (texts.isNotEmpty()) parts.add("글자 ${texts.size}")
+        if (strokes.isNotEmpty()) parts.add("그리기 ${strokes.size}")
         return if (parts.isEmpty()) "바꾼 것 없음" else parts.joinToString(" · ")
     }
 }

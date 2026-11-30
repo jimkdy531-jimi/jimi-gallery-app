@@ -199,7 +199,7 @@ class GalleryV2UiTest {
         a.findViewById<android.widget.EditText>(R.id.searchInput).setText("동영상")
         ShadowLooper.idleMainLooper(50, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertEquals("동영상만", listOf(2L), adapter(a).flatPhotos.map { it.id })
-        assertTrue("결과 장수: ${texts(content(a))}", texts(content(a)).contains("1장"))
+        assertTrue("결과 장수: ${texts(content(a))}", texts(content(a)).contains("1개"))
 
         a.findViewById<android.widget.EditText>(R.id.searchInput).setText("즐겨찾기")
         ShadowLooper.idleMainLooper(50, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -257,7 +257,7 @@ class GalleryV2UiTest {
         a.findViewById<TextView>(R.id.tab1).performClick()
         val texts = texts(content(a))
         assertTrue("즐겨찾기 앨범 카드: $texts", texts.contains("즐겨찾기"))
-        assertTrue("즐겨찾기 1장: $texts", texts.contains("1장"))
+        assertTrue("즐겨찾기 1개: $texts", texts.contains("1개"))
     }
 
     // ------------------------------------------------------------ 큰 글씨
@@ -297,19 +297,20 @@ class GalleryV2UiTest {
             val status = a.findViewById<TextView>(R.id.statusText)
             assertTrue("상태 줄 높이", status.height >= textHeight(status))
 
-            // 선택 바의 버튼도 두 줄로 겹치지 않고 각자 높이를 갖는다.
+            // 선택 모드 상단 캡슐(○ 전체 · N개 선택됨 · 취소)도 글씨가 잘리지 않는다.
             val ad = adapter(a)
             ad.toggleSelection(photo(1))
             ShadowLooper.idleMainLooper(50, java.util.concurrent.TimeUnit.MILLISECONDS)
-            val bar = a.findViewById<View>(R.id.selectionBar)
-            bar.measure(
+            val row = a.findViewById<View>(R.id.selTopRow)
+            row.visibility = View.VISIBLE
+            row.measure(
                 View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             )
-            bar.layout(0, 0, w, bar.measuredHeight)
+            row.layout(0, 0, w, row.measuredHeight)
             val selAll = a.findViewById<Button>(R.id.selAll)
-            assertTrue("전체 선택 버튼 높이", selAll.height >= textHeight(selAll))
-            assertFalse("선택 바가 화면 높이를 넘지 않습니다", bar.height > h / 2)
+            assertTrue("전체 버튼 높이(${selAll.height})", selAll.height >= textHeight(selAll))
+            assertFalse("선택 캡슐이 화면 높이를 넘지 않습니다", row.height > h / 4)
         } finally {
             cfg.fontScale = 1f
             app.resources.updateConfiguration(cfg, app.resources.displayMetrics)

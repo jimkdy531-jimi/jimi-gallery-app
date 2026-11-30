@@ -47,6 +47,7 @@ class PhotoActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_ID = "photo_id"
         private const val EXTRA_IDS = "photo_ids"
+        private const val EXTRA_SLIDESHOW_MS = "slideshow_ms"
         private const val REQ_WRITE = 203
         private const val REQ_DELETE = 201
         private const val REQ_EDIT = 204
@@ -55,6 +56,15 @@ class PhotoActivity : ComponentActivity() {
             val i = Intent(activity, PhotoActivity::class.java)
             i.putExtra(EXTRA_ID, photoId)
             i.putExtra(EXTRA_IDS, ids.toLongArray())
+            activity.startActivityForResult(i, requestCode)
+        }
+
+        /** v2.2.0 — 슬라이드쇼: 고른 사진을 [intervalMs] 간격으로 넘긴다. */
+        fun startSlideshow(activity: ComponentActivity, ids: LongArray, intervalMs: Long, requestCode: Int) {
+            val i = Intent(activity, PhotoActivity::class.java)
+            i.putExtra(EXTRA_ID, ids.firstOrNull() ?: -1L)
+            i.putExtra(EXTRA_IDS, ids)
+            i.putExtra(EXTRA_SLIDESHOW_MS, intervalMs)
             activity.startActivityForResult(i, requestCode)
         }
     }
@@ -79,12 +89,28 @@ class PhotoActivity : ComponentActivity() {
     private var pendingWriteValues: ContentValues? = null
     private var pendingWriteUri: Uri? = null
 
+    // v2.2.0 — 슬라이드쇼·회전·화면 채우기
+    private var slideshowMs = 0L
+    private var slideshowRunning = false
+    private var rotateDegrees = 0
+    private var fillMode = false
+    private val slideshowHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val slideshowTick = object : Runnable {
+        override fun run() {
+            if (!slideshowRunning) return
+            if (list.isEmpty()) return
+            goTo(if (index < list.size - 1) index + 1 else 0)
+            slideshowHandler.postDelayed(this, slideshowMs)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = AppPrefs(this)
         repo = PhotoRepository(this)
         window.setBackgroundDrawableResource(android.R.color.black)
         val targetId = intent.getLongExtra(EXTRA_ID, -1L)
+        slideshowMs = intent.getLongExtra(EXTRA_SLIDESHOW_MS, 0L)
         val ids = intent.getLongArrayExtra(EXTRA_IDS)?.toSet() ?: emptySet()
 
         setContentView(buildUi())
@@ -102,6 +128,7 @@ class PhotoActivity : ComponentActivity() {
                     titleText.text = "사진을 찾지 못했습니다"
                 } else {
                     applyViewer()
+                    if (slideshowMs > 0) startSlideshow()
                 }
             }
         }.start()
@@ -120,7 +147,9 @@ class PhotoActivity : ComponentActivity() {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
-            onTap = { setChrome(!chromeVisible) }
+            onTap = {
+                if (slideshowRunning) stopSlideshow() else setChrome(!chromeVisible)
+            }
             onSwipe = { dx, dy, _, _ ->
                 when {
                     Math.abs(dy) > Math.abs(dx) && dy < -60f * resources.displayMetrics.density -> {
@@ -182,71 +211,90 @@ class PhotoActivity : ComponentActivity() {
         pagerBox.addView(video)
         root.addView(pagerBox)
 
-        // 위쪽: 뒤로 + 이름/장수
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(10), dp(10), dp(10))
+        // ---------------------------------------------------------------- 위쪽
+        // 삼성 갤러리와 같은 모양: 왼쪽 원형 뒤로가기, 오른쪽 알약 캡슐(슬라이드쇼·화면·더보기).
+        val top = FrameLayout(this).apply {
+            setPadding(dp(10), dp(12), dp(10), dp(12))
             background = topFade()
         }
-        top.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_back)
-            setColorFilter(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            setPadding(dp(11), dp(11), dp(11), dp(11))
-            contentDescription = "닫기"
-            setOnClickListener { finishWithResult() }
-        })
+        top.addView(
+            SamsungUi.roundButton(this, R.drawable.ic_back, "닫기") { finishWithResult() },
+            FrameLayout.LayoutParams(dp(46), dp(46)).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+        )
+        val capsule = SamsungUi.capsuleBar(
+            this,
+            listOf(
+                Triple(R.drawable.ic_slideshow, "슬라이드쇼") { toggleSlideshow() },
+                Triple(R.drawable.ic_fit, "화면 맞춤·채우기") { toggleFill() },
+                Triple(R.drawable.ic_more, "더보기") { showMoreMenu() }
+            )
+        )
+        top.addView(
+            capsule,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        )
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), 0, dp(8), 0)
+            gravity = Gravity.CENTER
+            setPadding(dp(60), 0, dp(60), 0)
         }
         titleText = TextView(this).apply {
             text = ""
-            textSize = 15f
-            setTextColor(Color.WHITE)
+            textSize = 12f
+            setTextColor(Color.parseColor("#D9FFFFFF"))
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            gravity = Gravity.CENTER
             setShadowLayer(4f, 0f, 1f, Color.BLACK)
         }
         counterText = TextView(this).apply {
             text = ""
-            textSize = 12f
-            setTextColor(Color.parseColor("#D0D0D6"))
+            textSize = 11f
+            setTextColor(Color.parseColor("#B3FFFFFF"))
             maxLines = 1
+            gravity = Gravity.CENTER
             setShadowLayer(4f, 0f, 1f, Color.BLACK)
         }
         titles.addView(titleText)
         titles.addView(counterText)
-        top.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(
+            titles,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.CENTER }
+        )
         topBar = top
-        val topLp = FrameLayout.LayoutParams(
+        root.addView(top, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
-        ).apply { gravity = Gravity.TOP }
-        root.addView(top, topLp)
+        ).apply { gravity = Gravity.TOP })
 
-        // 아래: 떠 있는 알약 버튼(즐겨찾기·공유·휴지통·이동/이름·정보)
+        // ---------------------------------------------------------------- 아래쪽
+        // 삼성 갤러리와 같은 5칸 알약: ♡ 즐겨찾기 · ✎ 편집 · ⓘ 정보 · 공유 · 🗑 휴지통
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            background = roundedBackground(Color.parseColor("#D9121214"), dp(26), Color.parseColor("#26FFFFFF"))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            background = roundedBackground(Color.parseColor("#D9121214"), dp(30), Color.parseColor("#26FFFFFF"))
         }
         heart = iconAction(R.drawable.ic_heart, "즐겨찾기") { toggleFavorite() }
-        bar.addView(heart)
-        bar.addView(iconAction(R.drawable.ic_tune, "편집") { openEditor() })
-        bar.addView(iconAction(R.drawable.ic_share, "공유") { shareCurrent() })
-        bar.addView(iconAction(R.drawable.ic_trash, "휴지통") { trashCurrent() })
-        bar.addView(iconAction(R.drawable.ic_edit, "폴더 이동·이름 변경") { showEditMenu() })
-        bar.addView(iconAction(R.drawable.ic_info, "정보") { showInfo() })
+        bar.addView(heart, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(iconAction(R.drawable.ic_edit, "편집") { openEditor() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(iconAction(R.drawable.ic_info, "상세정보") { showInfo() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(iconAction(R.drawable.ic_share, "공유") { shareCurrent() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(iconAction(R.drawable.ic_trash, "휴지통") { trashCurrent() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         bottomBar = bar
-        val barLp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT
+        root.addView(bar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            bottomMargin = dp(26)
-        }
-        root.addView(bar, barLp)
+            gravity = Gravity.BOTTOM
+            setMargins(dp(22), 0, dp(22), dp(22))
+        })
         return root
     }
 
@@ -254,14 +302,99 @@ class PhotoActivity : ComponentActivity() {
         ImageView(this).apply {
             setImageResource(res)
             setColorFilter(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                setMargins(dp(2), 0, dp(2), 0)
-            }
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+            setPadding(dp(11), dp(11), dp(11), dp(11))
             contentDescription = description
             isClickable = true
             setOnClickListener { onClick() }
         }
+
+    // ---------------------------------------------------------------- 슬라이드쇼·화면 맞춤
+    private fun toggleSlideshow() {
+        if (slideshowRunning) stopSlideshow() else startSlideshow()
+    }
+
+    private fun startSlideshow() {
+        if (list.isEmpty()) return
+        slideshowRunning = true
+        if (slideshowMs <= 0) slideshowMs = 3000L
+        slideshowHandler.removeCallbacks(slideshowTick)
+        slideshowHandler.postDelayed(slideshowTick, slideshowMs)
+        setChrome(false)
+        toast("슬라이드쇼 · ${slideshowMs / 1000}초마다 넘깁니다 (화면을 누르면 멈춤)")
+    }
+
+    private fun stopSlideshow() {
+        slideshowRunning = false
+        slideshowHandler.removeCallbacks(slideshowTick)
+        setChrome(true)
+        toast("슬라이드쇼를 멈췄습니다")
+    }
+
+    private fun toggleFill() {
+        fillMode = !fillMode
+        zoom.fillMode = fillMode
+        toast(if (fillMode) "화면에 꽉 채웁니다" else "사진 전체가 보이게 맞춥니다")
+    }
+
+    /** v2.2.0 — ⋮ 더보기: 슬라이드쇼·화면·회전·배경화면·PDF·인쇄·이름·이동·정보. */
+    private fun showMoreMenu() {
+        val p = list.getOrNull(index) ?: return
+        video.pause()
+        chromeVisible = true
+        val sheet = SlideUpSheet(this)
+        sheet.title("더보기")
+            .subtitle(p.name)
+            .row(R.drawable.ic_slideshow, if (slideshowRunning) "슬라이드쇼 멈추기" else "슬라이드쇼 시작", "${slideshowMs / 1000}초마다 넘기기") {
+                toggleSlideshow()
+            }
+            .row(R.drawable.ic_fit, if (fillMode) "화면 맞춤" else "화면 채우기", if (fillMode) "사진 전체가 보이게" else "여백 없이 꽉 채우기") {
+                toggleFill()
+            }
+            .row(R.drawable.ic_rotate_right, "회전", "지금: ${rotateDegrees}° · 볼 때만 돌립니다") { rotateView() }
+            .row(R.drawable.ic_heart, if (prefs.isFavorite(p.id)) "즐겨찾기 해제" else "즐겨찾기") { toggleFavorite() }
+        if (!p.isVideo) {
+            sheet.row(R.drawable.ic_wallpaper, "배경화면으로 설정", "홈 화면 배경으로") { setWallpaper(p) }
+                .row(R.drawable.ic_pdf, "PDF로 저장", "Documents/JimiGallery") { savePdf(p) }
+                .row(R.drawable.ic_print, "인쇄", "안드로이드 인쇄 창") { printPhoto(p) }
+        }
+        sheet.row(R.drawable.ic_edit, "이름 바꾸기", p.name) { renamePhoto(p) }
+            .row(R.drawable.ic_folder, "폴더로 옮기기", p.relPath.ifBlank { p.bucket }) { chooseFolder(p) }
+            .row(R.drawable.ic_info, "상세 정보", "촬영·크기·경로") { showInfo() }
+            .row(R.drawable.ic_trash, "휴지통으로", "30일 동안 복원", Palette.DANGER) { trashCurrent() }
+        sheet.show()
+    }
+
+    private fun rotateView() {
+        rotateDegrees = (rotateDegrees + 90) % 360
+        applyViewer(keepChrome = true)
+        toast("화면에서 ${rotateDegrees}° 돌려 봅니다")
+    }
+
+    private fun setWallpaper(p: PhotoInfo) {
+        Thread {
+            val ok = PhotoExport.setWallpaper(this, p)
+            runOnUiThread { toast(if (ok) "배경화면으로 설정했습니다" else "배경화면을 바꾸지 못했습니다") }
+        }.start()
+    }
+
+    private fun savePdf(p: PhotoInfo) {
+        Thread {
+            val name = PhotoExport.pdfName(listOf(p))
+            val uri = PhotoExport.savePdf(this, listOf(p), name)
+            runOnUiThread {
+                toast(if (uri == null) "PDF를 만들지 못했습니다" else "PDF를 저장했습니다 · Documents/JimiGallery/$name.pdf")
+            }
+        }.start()
+    }
+
+    private fun printPhoto(p: PhotoInfo) {
+        try {
+            PhotoExport.print(this, listOf(p), p.name)
+        } catch (e: Exception) {
+            toast("인쇄 창을 열지 못했습니다: ${e.message}")
+        }
+    }
 
     private fun setChrome(visible: Boolean) {
         chromeVisible = visible
@@ -272,12 +405,13 @@ class PhotoActivity : ComponentActivity() {
     }
 
     // ---------------------------------------------------------------- 표시
-    private fun applyViewer() {
+    private fun applyViewer(keepChrome: Boolean = false) {
         val p = list.getOrNull(index) ?: return
         titleText.text = p.name
         counterText.text = buildString {
             append("${index + 1} / ${list.size}")
             if (p.isVideo) append(" · 동영상")
+            if (rotateDegrees != 0 && !p.isVideo) append(" · ${rotateDegrees}°")
             append(" · ")
             append(TextUtil.formatDate(p.time, "yyyy.M.d a h:mm"))
         }
@@ -295,15 +429,30 @@ class PhotoActivity : ComponentActivity() {
             zoom.visibility = View.VISIBLE
             val w = resources.displayMetrics.widthPixels
             val h = resources.displayMetrics.heightPixels
+            val degrees = rotateDegrees
             Thread {
-                val bmp = loadBitmap(p, w, h)
+                val base = loadBitmap(p, w, h)
+                val bmp = if (base != null && degrees != 0) rotateBitmap(base, degrees) else base
                 runOnUiThread {
                     zoom.setBitmap(bmp)
                     if (bmp == null) toast("사진을 열 수 없습니다")
                 }
             }.start()
         }
-        setChrome(true)
+        if (!keepChrome) setChrome(true)
+    }
+
+    /** 보기용으로만 돌린다(파일은 그대로 — 저장하려면 편집에서). */
+    private fun rotateBitmap(src: Bitmap, degrees: Int): Bitmap {
+        return try {
+            val m = android.graphics.Matrix()
+            m.postRotate(degrees.toFloat())
+            Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        } catch (e: Exception) {
+            src
+        } catch (e: OutOfMemoryError) {
+            src
+        }
     }
 
     private fun updateHeart(p: PhotoInfo) {
@@ -322,6 +471,8 @@ class PhotoActivity : ComponentActivity() {
             video.release()
             video.visibility = View.GONE
             index = newIndex
+            rotateDegrees = 0
+            zoom.setBitmap(null)
             pagerBox.translationX = dir * w * 0.28f
             pagerBox.alpha = 0f
             applyViewer()
@@ -731,6 +882,8 @@ class PhotoActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         if (::video.isInitialized) video.pause()
+        slideshowRunning = false
+        slideshowHandler.removeCallbacks(slideshowTick)
     }
 
     override fun onDestroy() {

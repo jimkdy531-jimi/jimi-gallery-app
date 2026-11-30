@@ -117,6 +117,18 @@ class ZoomImageView @JvmOverloads constructor(
         isClickable = true
     }
 
+    /** v2.2.0 — 화면 채우기(center-crop). false 면 화면 맞춤(fit). */
+    var fillMode: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            scale = 1f
+            tx = 0f
+            ty = 0f
+            prepareBase()
+            applyMatrix()
+        }
+
     fun setBitmap(bmp: Bitmap?) {
         animator?.cancel()
         scale = 1f
@@ -148,7 +160,7 @@ class ZoomImageView @JvmOverloads constructor(
         val bw = d.intrinsicWidth.toFloat()
         val bh = d.intrinsicHeight.toFloat()
         if (bw <= 0f || bh <= 0f || width <= 0 || height <= 0) return
-        val s = min(width / bw, height / bh)
+        val s = if (fillMode) max(width / bw, height / bh) else min(width / bw, height / bh)
         baseW = bw * s
         baseH = bh * s
         matrixBase.reset()

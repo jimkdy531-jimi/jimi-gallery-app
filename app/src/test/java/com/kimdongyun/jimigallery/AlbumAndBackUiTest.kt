@@ -150,7 +150,7 @@ class AlbumAndBackUiTest {
         )
         assertEquals("사진", title(a))
         val texts = textsIn(content(a))
-        assertTrue("장수 칩: $texts", texts.contains("2장"))
+        assertTrue("장수 칩: $texts", texts.contains("2개"))
         val grid = firstListView(content(a))
         assertNotNull("그리드가 있어야 합니다", grid)
         val header = (grid!!.adapter as GalleryListAdapter).rows.filterIsInstance<GalleryListAdapter.Row.Header>().first()
@@ -173,7 +173,7 @@ class AlbumAndBackUiTest {
 
         assertEquals("앨범", title(a))
         val texts = textsIn(content(a))
-        for (name in listOf("전체 사진", "동영상", "즐겨찾기", "스크린샷", "휴지통", "카메라")) {
+        for (name in listOf("최근 항목", "동영상", "즐겨찾기", "스크린샷", "휴지통", "카메라")) {
             assertTrue("$name 이 앨범 화면에 있어야 합니다: $texts", texts.contains(name))
         }
 
@@ -202,12 +202,12 @@ class AlbumAndBackUiTest {
             )
         )
         a.findViewById<TextView>(R.id.tab1).performClick()
-        val folder = findText(content(a), "전체 사진")
-        assertNotNull("전체 사진 카드", folder)
+        val folder = findText(content(a), "최근 항목")
+        assertNotNull("최근 항목 카드", folder)
         var card: View = folder!!
         while (card.parent is View && !card.isClickable) card = card.parent as View
         card.performClick()
-        assertEquals("전체 사진", title(a))
+        assertEquals("최근 항목", title(a))
         assertNotNull("앨범 상세 뒤로가기", a.findViewById<View>(R.id.albumBack))
     }
 
@@ -225,13 +225,17 @@ class AlbumAndBackUiTest {
         )
         a.findViewById<TextView>(R.id.tab1).performClick()
         val grid = a.findViewById<LinearLayout>(R.id.albumGrid)!!
-        val firstCard = (grid.getChildAt(0) as LinearLayout).getChildAt(0) as FrameLayout
-        firstCard.performClick()
+        // v2.2.0 — 주요 앨범에는 스마트 앨범이 먼저 오므로 '카메라' 카드를 찾아 누른다.
+        val folderLabel = findText(content(a), "카메라")
+        assertNotNull("카메라 앨범 카드", folderLabel)
+        var card: View = folderLabel!!
+        while (card.parent is View && !card.isClickable) card = card.parent as View
+        card.performClick()
 
         assertNotNull("앨범 상세에는 뒤로가기 버튼이 있어야 합니다", a.findViewById<View>(R.id.albumBack))
         assertEquals("앨범 이름이 제목으로", "카메라", title(a))
         val detail = textsIn(content(a))
-        assertTrue("앨범 장수: $detail", detail.any { it == "3장" })
+        assertTrue("앨범 장수: $detail", detail.any { it == "3개" })
         val detailList = firstListView(content(a))
         assertNotNull("앨범 안 사진 목록이 있어야 합니다", detailList)
         val rows = (detailList!!.adapter as GalleryListAdapter).rows
@@ -253,8 +257,11 @@ class AlbumAndBackUiTest {
         val a = open()
         injectPhotos(a, listOf(photo(1, "IMG_0001.jpg", "카메라", 1_000L)))
         a.findViewById<TextView>(R.id.tab1).performClick()
-        val grid = a.findViewById<LinearLayout>(R.id.albumGrid)!!
-        ((grid.getChildAt(0) as LinearLayout).getChildAt(0) as FrameLayout).performClick()
+        val label = findText(content(a), "카메라")
+        assertNotNull(label)
+        var card: View = label!!
+        while (card.parent is View && !card.isClickable) card = card.parent as View
+        card.performClick()
         assertNotNull(a.findViewById<View>(R.id.albumBack))
         a.findViewById<ImageView>(R.id.albumBack).performClick()
         assertNull(a.findViewById<View>(R.id.albumBack))
@@ -333,12 +340,12 @@ class AlbumAndBackUiTest {
         a.findViewById<ImageView>(R.id.btnSearch).performClick()
         assertEquals(View.VISIBLE, a.findViewById<View>(R.id.searchRow).visibility)
         a.findViewById<EditText>(R.id.searchInput).setText("버스")
-        assertTrue("검색 결과 1장: ${textsIn(content(a))}", textsIn(content(a)).any { it == "1장" })
+        assertTrue("검색 결과 1개: ${textsIn(content(a))}", textsIn(content(a)).any { it == "1개" })
 
         a.onBackPressedDispatcher.onBackPressed()
         assertEquals(View.GONE, a.findViewById<View>(R.id.searchRow).visibility)
         assertEquals("", a.findViewById<EditText>(R.id.searchInput).text.toString())
-        assertTrue("전체 목록 복귀: ${textsIn(content(a))}", textsIn(content(a)).any { it == "2장" })
+        assertTrue("전체 목록 복귀: ${textsIn(content(a))}", textsIn(content(a)).any { it == "2개" })
         assertFalse(a.isFinishing)
     }
 

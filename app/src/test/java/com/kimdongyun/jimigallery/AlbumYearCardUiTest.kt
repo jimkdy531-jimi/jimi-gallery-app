@@ -126,8 +126,10 @@ class AlbumYearCardUiTest {
         inject(a, listOf(photo(1, "05 가족·생활 2016-2017", 1_000L)))
         a.findViewById<TextView>(R.id.tab1).performClick()
         val grid = a.findViewById<LinearLayout>(R.id.albumGrid)!!
-        val firstCard = (grid.getChildAt(0) as LinearLayout).getChildAt(0) as FrameLayout
-        firstCard.performClick()
+        // v2.2.0 — 주요 앨범 맨 앞은 스마트 앨범이므로 연도가 붙은 폴더 카드를 찾아 누른다.
+        val cards = albumCards(a).filter { it.contentDescription?.contains("2016-2017") == true }
+        assertTrue("연도 앨범 카드: ${albumCards(a).map { it.contentDescription }}", cards.isNotEmpty())
+        cards.first().performClick()
         assertEquals("2016-2017 · 05 가족·생활", title(a))
     }
 

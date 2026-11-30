@@ -1,7 +1,11 @@
 package com.kimdongyun.jimigallery
 
 import android.content.Context
+import com.kimdongyun.jimigallery.core.AlbumGroup
+import com.kimdongyun.jimigallery.core.AlbumGroups
+import com.kimdongyun.jimigallery.core.AlbumOrder
 import com.kimdongyun.jimigallery.core.CategoryClassifier
+import com.kimdongyun.jimigallery.core.PhotoOrder
 import com.kimdongyun.jimigallery.core.TrashEntry
 import com.kimdongyun.jimigallery.core.TrashLog
 import com.kimdongyun.jimigallery.core.ViewMode
@@ -77,6 +81,50 @@ class AppPrefs(context: Context) {
         }
         set(v) = sp.edit().putString(KEY_VIEW_MODE, v.name.lowercase()).apply()
 
+    // ------------------------------------------------------------ v2.2.0 정렬·앨범 묶기·숨김
+    /** 사진 정렬(최신순·오래된순·이름순·크기순). */
+    var photoOrder: PhotoOrder
+        get() = PhotoOrder.of(sp.getString(KEY_PHOTO_ORDER, PhotoOrder.NEWEST.name))
+        set(v) = sp.edit().putString(KEY_PHOTO_ORDER, v.name).apply()
+
+    /** 앨범 카드 정렬. */
+    var albumOrder: AlbumOrder
+        get() = AlbumOrder.of(sp.getString(KEY_ALBUM_ORDER, AlbumOrder.RECENT.name))
+        set(v) = sp.edit().putString(KEY_ALBUM_ORDER, v.name).apply()
+
+    /** 앨범 그룹(폴더 묶음). */
+    fun albumGroups(): List<AlbumGroup> = AlbumGroups.parse(sp.getString(KEY_ALBUM_GROUPS, null))
+
+    fun saveAlbumGroups(list: List<AlbumGroup>) {
+        sp.edit().putString(KEY_ALBUM_GROUPS, AlbumGroups.serialize(list)).apply()
+    }
+
+    /** 숨긴 앨범(폴더 이름). */
+    fun hiddenAlbums(): MutableSet<String> {
+        val raw = sp.getString(KEY_HIDDEN_ALBUMS, "") ?: ""
+        return raw.split("\u0001").filter { it.isNotBlank() }.toMutableSet()
+    }
+
+    fun isAlbumHidden(name: String): Boolean = hiddenAlbums().contains(name)
+
+    fun setAlbumHidden(name: String, hidden: Boolean) {
+        val set = hiddenAlbums()
+        if (hidden) set.add(name) else set.remove(name)
+        sp.edit().putString(KEY_HIDDEN_ALBUMS, set.joinToString("\u0001")).apply()
+    }
+
+    fun hiddenAlbumNames(): List<String> = hiddenAlbums().toList().sorted()
+
+    /** 앨범 표시 이름(앱에서만 바뀐 이름). 실제 폴더 이름은 그대로다. */
+    fun albumAlias(album: String): String? = sp.getString(KEY_ALIAS_PREFIX + album, null)
+
+    fun setAlbumAlias(album: String, alias: String?) {
+        val edit = sp.edit()
+        if (alias.isNullOrBlank()) edit.remove(KEY_ALIAS_PREFIX + album)
+        else edit.putString(KEY_ALIAS_PREFIX + album, alias)
+        edit.apply()
+    }
+
     // ------------------------------------------------------------ 앱 안 휴지통
     fun trashEntries(): List<TrashEntry> = TrashLog.parse(sp.getString(KEY_TRASH, null))
 
@@ -109,6 +157,11 @@ class AppPrefs(context: Context) {
         private const val KEY_IMPORTANT = "important_ids"
         private const val KEY_COLUMNS = "grid_columns"
         private const val KEY_VIEW_MODE = "view_mode"
+        private const val KEY_PHOTO_ORDER = "photo_order"
+        private const val KEY_ALBUM_ORDER = "album_order"
+        private const val KEY_ALBUM_GROUPS = "album_groups_json"
+        private const val KEY_HIDDEN_ALBUMS = "hidden_albums"
+        private const val KEY_ALIAS_PREFIX = "album_alias:"
         private const val KEY_TRASH = "trash_json"
     }
 }

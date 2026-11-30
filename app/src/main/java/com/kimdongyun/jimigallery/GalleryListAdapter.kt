@@ -34,7 +34,9 @@ class GalleryListAdapter(
     private var cellPx: Int,
     private val onClick: (PhotoInfo) -> Unit,
     private val onLongClick: (PhotoInfo) -> Unit,
-    private val dragTouch: ((View, MotionEvent) -> Boolean)? = null
+    private val dragTouch: ((View, MotionEvent) -> Boolean)? = null,
+    /** v2.2.0 — 칸 오른쪽 아래 ⤢(크게 보기). 선택 중에도 누를 수 있다. */
+    private val onExpand: ((PhotoInfo) -> Unit)? = null
 ) : BaseAdapter() {
 
     sealed class Row {
@@ -233,10 +235,42 @@ class GalleryListAdapter(
             })
         }
 
+        // v2.2.0 — 오른쪽 아래 ⤢(크게 보기). 선택 중에도 그 사진만 크게 볼 수 있다.
+        val expand = onExpand
+        if (expand != null) {
+            val btn = FrameLayout(ctx).apply {
+                layoutParams = FrameLayout.LayoutParams(ctx.dp(30), ctx.dp(30)).apply {
+                    gravity = Gravity.BOTTOM or Gravity.END
+                    setMargins(0, 0, ctx.dp(3), ctx.dp(3))
+                }
+                background = roundedBackground(Color.parseColor("#66000000"), ctx.dp(9))
+                isClickable = true
+                contentDescription = "크게 보기"
+                addView(ImageView(ctx).apply {
+                    setImageResource(R.drawable.ic_expand)
+                    setColorFilter(Color.WHITE)
+                    setPadding(ctx.dp(6), ctx.dp(6), ctx.dp(6), ctx.dp(6))
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                })
+                setOnClickListener { expand(p) }
+            }
+            btn.id = R.id.expandButton
+            cell.addView(btn)
+        }
+
         // 선택 표시는 처음부터 넣어 두고 투명도만 바꾼다(드래그 중 배치가 바뀌지 않게).
-        val mark = selectionOverlay(selected.contains(p.id))
+        val on = selected.contains(p.id)
+        val mark = selectionOverlay(on)
         cell.addView(mark)
         cell.setTag(R.id.selectOverlay, mark)
+        val circle = selectionCircle(on)
+        cell.addView(circle, FrameLayout.LayoutParams(ctx.dp(28), ctx.dp(28)).apply {
+            gravity = Gravity.TOP or Gravity.START
+            setMargins(ctx.dp(5), ctx.dp(5), 0, 0)
+        })
+        cell.setTag(R.id.selectCircle, circle)
         cell.setOnClickListener { onClick(p) }
         val drag = dragTouch
         if (drag != null) {
@@ -247,32 +281,63 @@ class GalleryListAdapter(
         return cell
     }
 
-    /** 선택 표시(파란 바탕 + ✓) 한 겹. 처음부터 칸 위에 깔아 두고 투명도로 켜고 끈다. */
+    /** 선택 바탕(옅은 파란 막). 처음부터 칸 위에 깔아 두고 투명도로 켜고 끈다. */
     private fun selectionOverlay(on: Boolean): View {
-        val mark = FrameLayout(ctx).apply {
+        return FrameLayout(ctx).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Palette.alpha(Palette.ACCENT, 0.55f))
+            setBackgroundColor(Palette.alpha(Palette.ACCENT, 0.28f))
             alpha = if (on) 1f else 0f
             isClickable = false
         }
-        mark.addView(ImageView(ctx).apply {
-            setImageResource(R.drawable.ic_check)
-            setColorFilter(Color.WHITE)
-            layoutParams = FrameLayout.LayoutParams(ctx.dp(24), ctx.dp(24)).apply {
-                gravity = Gravity.TOP or Gravity.START
-                leftMargin = ctx.dp(5)
-                topMargin = ctx.dp(5)
-            }
-        })
-        mark.contentDescription = if (on) "선택됨" else "선택 안 됨"
-        return mark
     }
 
+    /**
+     * 선택 동그라미 — 삼성 갤러리처럼 왼쪽 위에 뜬다.
+     * 선택 전에는 흐린 흰 테두리, 선택하면 파란 바탕 + ✓.
+     * 선택 모드가 아닐 때는 감춘다(사진이 주인공).
+     */
+    private fun selectionCircle(on: Boolean): FrameLayout {
+        val circle = FrameLayout(ctx).apply {
+            isClickable = false
+            background = circleBackground(on)
+            alpha = if (selectionMode) 1f else 0f
+        }
+        circle.addView(ImageView(ctx).apply {
+            setImageResource(R.drawable.ic_check)
+            setColorFilter(Color.WHITE)
+            setPadding(ctx.dp(4), ctx.dp(4), ctx.dp(4), ctx.dp(4))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            visibility = if (on) View.VISIBLE else View.GONE
+        })
+        return circle
+    }
+
+    private fun circleBackground(on: Boolean): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            if (on) {
+                setColor(Palette.ACCENT)
+                setStroke(ctx.dp(1), Color.WHITE)
+            } else {
+                setColor(Color.parseColor("#40000000"))
+                setStroke(ctx.dp(2), Color.WHITE)
+            }
+        }
+
+    /** 선택 모드인가(하나라도 골랐거나 드래그 중). */
+    private val selectionMode: Boolean get() = selected.isNotEmpty()
+
     private fun applySelectionToCell(cell: FrameLayout, on: Boolean) {
-        val mark = cell.getTag(R.id.selectOverlay) as? View ?: return
-        mark.alpha = if (on) 1f else 0f
+        val mark = cell.getTag(R.id.selectOverlay) as? View
+        mark?.alpha = if (on) 1f else 0f
+        val circle = cell.getTag(R.id.selectCircle) as? FrameLayout ?: return
+        circle.background = circleBackground(on)
+        circle.alpha = if (selectionMode) 1f else 0f
+        (circle.getChildAt(0) as? ImageView)?.visibility = if (on) View.VISIBLE else View.GONE
     }
 
     /** 지금 화면에 보이는 칸의 선택 표시를 선택 목록에 맞춰 다시 칠한다(드래그 중 사용). */

@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit
  * v1.0.6 화면 검증 — 드래그 다중 선택과 전체 선택/선택 해제.
  * - 사진을 길게 누른 채 끌면 지나간 구간이 한꺼번에 선택된다.
  * - 길게 누르기 전에 움직이면(일반 스크롤) 드래그 선택이 시작되지 않는다.
- * - 선택 바의 `전체 선택` ↔ `전체 해제`, `선택 해제` 버튼.
+ * - 선택 바의 `전체` ↔ `전체 해제`, `취소` 버튼. (v2.2.0 삼성 갤러리식 캡슐)
  *
  * 화면 크기는 실제 폰과 비슷한 411x891dp(xxhdpi)로 두어 목록이 여러 줄 배치되게 한다.
  */
@@ -192,7 +192,7 @@ class DragSelectUiTest {
 
         assertEquals("지나간 5장이 선택되어야 합니다: ${ad.selected}", linkedSetOf(1L, 2L, 3L, 4L, 5L), ad.selected)
         assertEquals("선택 바가 떠야 합니다", View.VISIBLE, selectionBar(a).visibility)
-        assertEquals("선택 5장", countText(a))
+        assertEquals("5개 선택됨", countText(a))
     }
 
     /** 반대 방향(아래 → 위)으로 끌어도 그 사이가 선택된다. */
@@ -225,7 +225,7 @@ class DragSelectUiTest {
 
         cell(lv, 1, 2)!!.performClick()
         assertEquals("톡 눌러 6번 사진 추가", linkedSetOf(2L, 3L, 6L), ad.selected)
-        assertEquals("선택 3장", countText(a))
+        assertEquals("3개 선택됨", countText(a))
     }
 
     /** 이미 선택된 사진에서 시작하면 그 구간이 해제된다(삼성 갤러리 방식). */
@@ -270,7 +270,7 @@ class DragSelectUiTest {
         longPress(a, lv, cell(lv, 0, 1)!!)
         assertEquals(linkedSetOf(2L), ad.selected)
         assertEquals(View.VISIBLE, selectionBar(a).visibility)
-        assertEquals("선택 1장", countText(a))
+        assertEquals("1개 선택됨", countText(a))
     }
 
     // ------------------------------------------------------------ 전체 선택 / 선택 해제
@@ -285,12 +285,12 @@ class DragSelectUiTest {
         longPress(a, lv, cell(lv, 0, 0)!!)
         assertEquals("먼저 1장 선택", 1, ad.selected.size)
         val all = a.findViewById<Button>(R.id.selAll)
-        assertEquals("전체 선택", all.text.toString())
+        assertEquals("전체", all.text.toString())
 
         all.performClick()
         assertEquals("화면에 보이는 5장 모두", setOf(1L, 2L, 3L, 4L, 5L), ad.selected)
         assertEquals("전체 해제", all.text.toString())
-        assertEquals("선택 5장", countText(a))
+        assertEquals("5개 선택됨", countText(a))
 
         all.performClick()
         assertTrue("다시 누르면 전체 해제: ${ad.selected}", ad.selected.isEmpty())
@@ -308,7 +308,7 @@ class DragSelectUiTest {
         assertEquals(2, ad.selected.size)
 
         val clear = a.findViewById<Button>(R.id.selClear)
-        assertEquals("선택 해제", clear.text.toString())
+        assertEquals("취소", clear.text.toString())
         clear.performClick()
         assertTrue(ad.selected.isEmpty())
         assertEquals(View.GONE, selectionBar(a).visibility)

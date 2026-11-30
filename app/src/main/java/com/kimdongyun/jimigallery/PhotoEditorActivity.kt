@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +18,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -54,6 +56,10 @@ class PhotoEditorActivity : ComponentActivity() {
 
         private const val REQ_OVERWRITE = 221
         private const val REQ_WRITE_PERMISSION = 222
+        // v2.2.0 — 손짓 모드
+        private const val MODE_TEXT = "text"
+        private const val MODE_DRAW = "draw"
+        private const val MODE_MOSAIC = "mosaic"
 
         fun start(activity: ComponentActivity, p: PhotoInfo, requestCode: Int) {
             val i = Intent(activity, PhotoEditorActivity::class.java).apply {
@@ -92,6 +98,18 @@ class PhotoEditorActivity : ComponentActivity() {
     private var cropSnapshot = CropRect.FULL
     private var adjustSnapshot = AdjustSpec.NEUTRAL
 
+    // ---------------------------------------------------------------- v2.2.0 필터·글자·그리기·모자이크
+    private lateinit var overlayEdit: EditOverlayView
+    private lateinit var filterPanel: View
+    private lateinit var textPanel: View
+    private lateinit var drawPanel: View
+    private lateinit var mosaicPanel: View
+    private var stampMode: String = ""
+    private var stampColor = com.kimdongyun.jimigallery.core.StampColors.WHITE
+    private var brushWidth = 0.012f
+    private var stampTextSize = 0.09f
+    private lateinit var textInput: EditText
+    private var touchStartX = 0f
     private lateinit var brightnessBar: SeekBar
     private lateinit var contrastBar: SeekBar
     private lateinit var saturationBar: SeekBar
@@ -184,6 +202,13 @@ class PhotoEditorActivity : ComponentActivity() {
             onChange = { rect -> spec = spec.withCrop(rect) }
         }
         stage.addView(overlay)
+        overlayEdit = EditOverlayView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        stage.addView(overlayEdit)
+        attachStampGestures()
         root.addView(stage)
 
         // 아래: 도구 / 자르기 / 색 조절
@@ -200,6 +225,22 @@ class PhotoEditorActivity : ComponentActivity() {
             panelWrap.addView(it)
         }
         adjustPanel = buildAdjustPanel().also {
+            it.visibility = View.GONE
+            panelWrap.addView(it)
+        }
+        filterPanel = buildFilterPanel().also {
+            it.visibility = View.GONE
+            panelWrap.addView(it)
+        }
+        textPanel = buildTextPanel().also {
+            it.visibility = View.GONE
+            panelWrap.addView(it)
+        }
+        drawPanel = buildDrawPanel().also {
+            it.visibility = View.GONE
+            panelWrap.addView(it)
+        }
+        mosaicPanel = buildMosaicPanel().also {
             it.visibility = View.GONE
             panelWrap.addView(it)
         }
@@ -240,6 +281,10 @@ class PhotoEditorActivity : ComponentActivity() {
         row.addView(toolButton(R.drawable.ic_flip, "좌우 반전") { flip() })
         row.addView(toolButton(R.drawable.ic_crop, "자르기") { enterCrop() })
         row.addView(toolButton(R.drawable.ic_tune, "밝기·대비·채도") { enterAdjust() })
+        row.addView(toolButton(R.drawable.ic_filter, "필터") { enterFilter() })
+        row.addView(toolButton(R.drawable.ic_text, "글자") { enterText() })
+        row.addView(toolButton(R.drawable.ic_brush, "그리기") { enterDraw() })
+        row.addView(toolButton(R.drawable.ic_mosaic, "모자이크") { enterMosaic() })
         scroll.addView(row)
         return scroll
     }
@@ -460,12 +505,13 @@ class PhotoEditorActivity : ComponentActivity() {
         previewBitmap = bmp
         preview.setImageBitmap(bmp)
         applyColorFilter()
+        refreshOverlayRect()
         old?.recycle()
     }
 
     private fun applyColorFilter() {
-        preview.colorFilter = if (spec.adjust.isNeutral) null
-        else ColorMatrixColorFilter(spec.adjust.colorMatrix())
+        preview.colorFilter = if (spec.adjust.isNeutral && spec.filter.isNeutral) null
+        else ColorMatrixColorFilter(spec.colorMatrix())
     }
 
     // ---------------------------------------------------------------- 도구 동작
@@ -533,7 +579,13 @@ class PhotoEditorActivity : ComponentActivity() {
         overlay.visibility = View.GONE
         cropPanel.visibility = View.GONE
         adjustPanel.visibility = View.GONE
+        filterPanel.visibility = View.GONE
+        textPanel.visibility = View.GONE
+        drawPanel.visibility = View.GONE
+        mosaicPanel.visibility = View.GONE
         toolsPanel.visibility = View.VISIBLE
+        stampMode = ""
+        overlayEdit.clearAll()
         renderPreview()
     }
 
@@ -542,7 +594,13 @@ class PhotoEditorActivity : ComponentActivity() {
         overlay.visibility = View.GONE
         cropPanel.visibility = View.GONE
         adjustPanel.visibility = View.GONE
+        filterPanel.visibility = View.GONE
+        textPanel.visibility = View.GONE
+        drawPanel.visibility = View.GONE
+        mosaicPanel.visibility = View.GONE
         toolsPanel.visibility = View.VISIBLE
+        stampMode = ""
+        overlayEdit.clearAll()
         renderPreview()
         toast("처음 상태로 되돌렸습니다")
     }
@@ -627,7 +685,7 @@ class PhotoEditorActivity : ComponentActivity() {
                 drawn = PhotoRenderer.render(
                     full,
                     snapshot,
-                    ColorMatrixColorFilter(snapshot.adjust.colorMatrix())
+                    ColorMatrixColorFilter(snapshot.colorMatrix())
                 )
                 val result = if (copy) writeCopy(drawn) else writeOver(drawn)
                 runOnUiThread {
@@ -761,6 +819,453 @@ class PhotoEditorActivity : ComponentActivity() {
             }
             pendingOverwriteAsk = false
         }
+    }
+
+    // ---------------------------------------------------------------- v2.2.0 필터
+    private val filterChips = ArrayList<TextView>()
+
+    private fun buildFilterPanel(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        filterChips.clear()
+        for ((i, preset) in com.kimdongyun.jimigallery.core.FilterPreset.ALL.withIndex()) {
+            val on = i == spec.filterIndex
+            val chip = pillChip(this, preset.name, on) {
+                spec = spec.withFilter(i)
+                renderPreview()
+                refreshFilterChips()
+            }
+            chips.addView(chip, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(3), 0, dp(3), dp(6)) })
+            filterChips.add(chip)
+        }
+        box.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        })
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        buttons.addView(panelButton("되돌리기", false) {
+            spec = spec.withFilter(0)
+            renderPreview()
+            refreshFilterChips()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            setMargins(dp(3), 0, dp(3), 0)
+        })
+        buttons.addView(panelButton("적용", true) { exitPanel() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
+        box.addView(buttons)
+        return box
+    }
+
+    private fun refreshFilterChips() {
+        val presets = com.kimdongyun.jimigallery.core.FilterPreset.ALL
+        for (i in filterChips.indices) {
+            val on = i == spec.filterIndex
+            filterChips[i].setTextColor(if (on) Color.WHITE else Palette.SUB)
+            filterChips[i].background = roundedBackground(
+                if (on) Palette.ACCENT else Palette.SURFACE_2, dp(20)
+            )
+            filterChips[i].contentDescription = presets[i].name
+        }
+    }
+
+    private fun enterFilter() {
+        showOnly(filterPanel)
+        stampMode = ""
+        overlayEdit.clearAll()
+        refreshFilterChips()
+        renderPreview()
+    }
+
+    // ---------------------------------------------------------------- v2.2.0 글자
+    private lateinit var textSizeBar: SeekBar
+
+    private fun buildTextPanel(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textInput = EditText(this).apply {
+            hint = "넣을 글자 (예: 우리 가족)"
+            textSize = 15f
+            setTextColor(Palette.TEXT)
+            setHintTextColor(Palette.SUB_2)
+            maxLines = 2
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = roundedBackground(Palette.SURFACE_2, dp(12))
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+        }
+        box.addView(textInput, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+
+        box.addView(colorChips())
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(4), 0)
+        }
+        head.addView(Ui.text(this, "글자 크기", 13f, Palette.SUB, maxLines = 1),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        textSizeBar = SeekBar(this).apply {
+            max = 100
+            progress = 35
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    stampTextSize = (0.04f + progress / 100f * 0.20f)
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        head.addView(textSizeBar)
+        box.addView(head)
+
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        buttons.addView(panelButton("취소", false) {
+            if (spec.texts.isNotEmpty()) {
+                spec = spec.copy(texts = spec.texts.dropLast(1))
+                renderPreview()
+            }
+            exitPanel()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            setMargins(dp(3), 0, dp(3), 0)
+        })
+        buttons.addView(panelButton("넣기", true) { addTextStamp() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
+        box.addView(buttons)
+        return box
+    }
+
+    private fun colorChips(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(2))
+        }
+        for (c in com.kimdongyun.jimigallery.core.StampColors.ALL) {
+            val dot = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
+                    setMargins(dp(4), dp(2), dp(4), dp(2))
+                }
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(c)
+                    setStroke(dp(2), if (c == stampColor) Palette.ACCENT else Palette.alpha(Color.WHITE, 0.35f))
+                }
+                isClickable = true
+                contentDescription = com.kimdongyun.jimigallery.core.StampColors.name(c)
+                setOnClickListener {
+                    stampColor = c
+                    updateColorDots(row)
+                }
+            }
+            row.addView(dot)
+        }
+        return HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }
+    }
+
+    private fun updateColorDots(row: View) {
+        val colors = com.kimdongyun.jimigallery.core.StampColors.ALL
+        if (row !is android.view.ViewGroup) return
+        for (i in 0 until row.childCount) {
+            val c = colors.getOrNull(i) ?: continue
+            (row.getChildAt(i).background as? android.graphics.drawable.GradientDrawable)?.setStroke(
+                dp(2), if (c == stampColor) Palette.ACCENT else Palette.alpha(Color.WHITE, 0.35f)
+            )
+            row.getChildAt(i).invalidate()
+        }
+    }
+
+    private fun addTextStamp() {
+        val value = textInput.text.toString().trim()
+        if (value.isEmpty()) {
+            toast("넣을 글자를 적어 주세요")
+            return
+        }
+        spec = spec.withTextAdded(
+            com.kimdongyun.jimigallery.core.TextStamp(
+                text = value,
+                x = 0.5f,
+                y = 0.5f,
+                size = stampTextSize,
+                color = stampColor
+            )
+        )
+        renderPreview()
+        // 넣은 뒤에는 손가락으로 끌어 자리를 옮길 수 있다.
+        stampMode = MODE_TEXT
+        overlayEdit.text = value
+        overlayEdit.textX = 0.5f
+        overlayEdit.textY = 0.5f
+        overlayEdit.textSize = stampTextSize
+        overlayEdit.textColor = stampColor
+        overlayEdit.showText = true
+        overlayEdit.invalidate()
+        toast("글자를 넣었습니다 · 사진 위를 끌어 자리를 옮기세요")
+    }
+
+    private fun enterText() {
+        showOnly(textPanel)
+        stampMode = MODE_TEXT
+        overlayEdit.clearAll()
+    }
+
+    // ---------------------------------------------------------------- v2.2.0 그리기
+    private fun buildDrawPanel(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(colorChips())
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(4), 0)
+        }
+        head.addView(Ui.text(this, "굵기", 13f, Palette.SUB, maxLines = 1),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(SeekBar(this).apply {
+            max = 100
+            progress = 20
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    brushWidth = 0.004f + progress / 100f * 0.05f
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+        box.addView(head)
+        box.addView(Ui.text(this, "사진 위에 손가락으로 그리세요.", 12f, Palette.SUB_2).apply {
+            setPadding(dp(4), dp(2), 0, 0)
+        })
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        buttons.addView(panelButton("한 획 지우기", false) {
+            spec = spec.withLastStampRemoved()
+            renderPreview()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            setMargins(dp(3), 0, dp(3), 0)
+        })
+        buttons.addView(panelButton("적용", true) { exitPanel() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
+        box.addView(buttons)
+        return box
+    }
+
+    private fun enterDraw() {
+        showOnly(drawPanel)
+        stampMode = MODE_DRAW
+        overlayEdit.clearAll()
+        overlayEdit.strokeColor = stampColor
+        overlayEdit.strokeWidth = brushWidth
+        toast("사진 위에 손가락으로 그리세요")
+    }
+
+    // ---------------------------------------------------------------- v2.2.0 모자이크
+    private fun buildMosaicPanel(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(Ui.text(this, "가릴 곳(얼굴·번호판 등)을 손가락으로 네모로 끌어 보세요.", 13f, Palette.SUB).apply {
+            setPadding(dp(4), dp(2), dp(4), dp(6))
+            Ui.lineSpacing(this, 2f)
+        })
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        buttons.addView(panelButton("하나 지우기", false) {
+            spec = spec.withLastStampRemoved()
+            renderPreview()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            setMargins(dp(3), 0, dp(3), 0)
+        })
+        buttons.addView(panelButton("적용", true) { exitPanel() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
+        box.addView(buttons)
+        return box
+    }
+
+    private fun enterMosaic() {
+        showOnly(mosaicPanel)
+        stampMode = MODE_MOSAIC
+        overlayEdit.clearAll()
+        toast("가릴 곳을 네모로 끌어 주세요")
+    }
+
+    // ---------------------------------------------------------------- v2.2.0 손짓
+    private fun showOnly(panel: View) {
+        overlay.visibility = View.GONE
+        toolsPanel.visibility = View.GONE
+        cropPanel.visibility = View.GONE
+        adjustPanel.visibility = View.GONE
+        filterPanel.visibility = View.GONE
+        textPanel.visibility = View.GONE
+        drawPanel.visibility = View.GONE
+        mosaicPanel.visibility = View.GONE
+        panel.visibility = View.VISIBLE
+    }
+
+    /** 사진이 화면에 실제로 그려지는 사각형(FIT_CENTER). */
+    private fun imageRect(): RectF {
+        val r = RectF()
+        val d = preview.drawable
+        val vw = stage.width.toFloat()
+        val vh = stage.height.toFloat()
+        if (d == null || d.intrinsicWidth <= 0 || d.intrinsicHeight <= 0 || vw <= 1f || vh <= 1f) {
+            return r.apply { set(0f, 0f, vw, vh) }
+        }
+        val bw = d.intrinsicWidth.toFloat()
+        val bh = d.intrinsicHeight.toFloat()
+        val s = minOf(vw / bw, vh / bh)
+        val w = bw * s
+        val h = bh * s
+        r.set((vw - w) / 2f, (vh - h) / 2f, (vw + w) / 2f, (vh + h) / 2f)
+        return r
+    }
+
+    private fun refreshOverlayRect() {
+        overlayEdit.imageRect = imageRect()
+        overlayEdit.invalidate()
+    }
+
+    private fun attachStampGestures() {
+        stage.setOnTouchListener { _, e ->
+            when (stampMode) {
+                MODE_DRAW -> handleDrawTouch(e)
+                MODE_MOSAIC -> handleMosaicTouch(e)
+                MODE_TEXT -> handleTextTouch(e)
+                else -> false
+            }
+        }
+        stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> refreshOverlayRect() }
+    }
+
+    private val strokePoints = ArrayList<Float>()
+
+    private fun handleDrawTouch(e: android.view.MotionEvent): Boolean {
+        val rect = imageRect()
+        if (rect.width() <= 1f) return false
+        val nx = ((e.x - rect.left) / rect.width()).coerceIn(0f, 1f)
+        val ny = ((e.y - rect.top) / rect.height()).coerceIn(0f, 1f)
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                strokePoints.clear()
+                strokePoints.add(nx)
+                strokePoints.add(ny)
+                overlayEdit.imageRect = rect
+                overlayEdit.strokeColor = stampColor
+                overlayEdit.strokeWidth = brushWidth
+                overlayEdit.stroke = strokePoints
+                overlayEdit.invalidate()
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                strokePoints.add(nx)
+                strokePoints.add(ny)
+                overlayEdit.stroke = strokePoints
+                overlayEdit.invalidate()
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                if (strokePoints.size >= 4) {
+                    spec = spec.withStrokeAdded(
+                        com.kimdongyun.jimigallery.core.DrawStroke(strokePoints.toList(), stampColor, brushWidth)
+                    )
+                    renderPreview()
+                }
+                strokePoints.clear()
+                overlayEdit.clearStroke()
+            }
+        }
+        return true
+    }
+
+    private var mosaicStartX = 0f
+    private var mosaicStartY = 0f
+
+    private fun handleMosaicTouch(e: android.view.MotionEvent): Boolean {
+        val rect = imageRect()
+        if (rect.width() <= 1f) return false
+        val nx = ((e.x - rect.left) / rect.width()).coerceIn(0f, 1f)
+        val ny = ((e.y - rect.top) / rect.height()).coerceIn(0f, 1f)
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                mosaicStartX = nx
+                mosaicStartY = ny
+                overlayEdit.imageRect = rect
+                overlayEdit.mosaic = RectF(nx, ny, nx, ny)
+                overlayEdit.invalidate()
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                overlayEdit.mosaic = RectF(
+                    minOf(mosaicStartX, nx), minOf(mosaicStartY, ny),
+                    maxOf(mosaicStartX, nx), maxOf(mosaicStartY, ny)
+                )
+                overlayEdit.invalidate()
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                val region = com.kimdongyun.jimigallery.core.MosaicRegion.between(
+                    mosaicStartX, mosaicStartY, nx, ny
+                )
+                if (region.isUsable) {
+                    spec = spec.withMosaicAdded(region)
+                    renderPreview()
+                }
+                overlayEdit.mosaic = null
+                overlayEdit.invalidate()
+            }
+        }
+        return true
+    }
+
+    private var textDragDx = 0f
+    private var textDragDy = 0f
+
+    private fun handleTextTouch(e: android.view.MotionEvent): Boolean {
+        val rect = imageRect()
+        if (rect.width() <= 1f) return false
+        val last = spec.texts.lastOrNull()
+        val curX = overlayEdit.textX
+        val curY = overlayEdit.textY
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                touchStartX = e.x
+                textDragDx = e.x - (rect.left + curX * rect.width())
+                textDragDy = e.y - (rect.top + curY * rect.height())
+                overlayEdit.imageRect = rect
+                overlayEdit.showText = last != null
+                overlayEdit.invalidate()
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (last == null) return true
+                overlayEdit.textX = ((e.x - textDragDx - rect.left) / rect.width()).coerceIn(0.02f, 0.98f)
+                overlayEdit.textY = ((e.y - textDragDy - rect.top) / rect.height()).coerceIn(0.02f, 0.98f)
+                overlayEdit.invalidate()
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                if (last != null && overlayEdit.showText) {
+                    val moved = last.movedTo(overlayEdit.textX, overlayEdit.textY)
+                    spec = spec.copy(texts = spec.texts.dropLast(1) + moved)
+                    renderPreview()
+                    toast("글자 자리를 옮겼습니다")
+                }
+            }
+        }
+        return true
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
