@@ -724,7 +724,7 @@ class MainActivity : ComponentActivity() {
     ): PinchGridView {
         val grid = PinchGridView(this).apply {
             // v2.2.1 — 스크롤할 때마다 화면 전체를 비트맵으로 구워 두는 캐시를 끈다.
-            // 저사양 기기에서는그 비트맵을 매 프레임 새로 만들어 오히려 끊겼다.
+            // 저사양 기기에서는 그 비트맵을 매 프레임 새로 만들어 오히려 끊겼다.
             isScrollingCacheEnabled = false
             cacheColorHint = Palette.BG
         }
