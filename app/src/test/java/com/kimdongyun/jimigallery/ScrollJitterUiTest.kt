@@ -123,6 +123,26 @@ class ScrollJitterUiTest {
     // ------------------------------------------------------------ 2) 칸 뷰 재활용
 
     @Test
+    fun heroBannerKeepsItsHeightInsideTheList() {
+        val a = open()
+        inject(a, photos(12))
+        val ad = adapter(a)
+        val grid = firstGrid(content(a))!!
+        val host = ad.getView(0, null, grid)
+        val width = a.resources.displayMetrics.widthPixels
+        // ListView 가 항목을 재는 방식과 같게(높이는 UNSPECIFIED) 재어 본다.
+        host.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val expected = (186 * a.resources.displayMetrics.density).toInt()
+        assertTrue(
+            "배너 줄 높이 ${host.measuredHeight}px 가 186dp(${expected}px) 이상이어야 합니다",
+            host.measuredHeight >= expected
+        )
+    }
+
+    @Test
     fun photoCellsAreReusedOnRebind() {
         val a = open()
         inject(a, photos(9))
