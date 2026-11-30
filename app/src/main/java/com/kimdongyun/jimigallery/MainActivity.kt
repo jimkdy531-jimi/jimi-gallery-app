@@ -3711,12 +3711,15 @@ class MainActivity : ComponentActivity() {
                     onTrashBatchApproved()
                 } else {
                     val note = trashQueueNote
+                    val done = trashQueueDone
                     trashQueue = emptyList()
                     trashQueueDone = 0
                     trashQueueNote = ""
                     val what = if (requestCode == REQ_TRASH) "휴지통으로 옮기는 것을" else "복원을"
-                    status(listOfNotNull(note.ifBlank { null }, "${what} 취소했습니다 — 사진은 그대로 있습니다").joinToString("\n"))
-                    refreshPhotos(extra = "${what} 취소했습니다 — 사진은 그대로 있습니다")
+                    val msg = if (done > 0) "${done}개는 이미 처리했고 나머지 ${what} 취소했습니다"
+                    else "${what} 취소했습니다 — 사진은 그대로 있습니다"
+                    status(listOfNotNull(note.ifBlank { null }, msg).joinToString("\n"))
+                    refreshPhotos(extra = msg)
                 }
             }
             REQ_PHOTO -> refreshPhotos()
