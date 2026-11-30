@@ -19,7 +19,11 @@ data class PhotoInfo(
     /** v2.0.0: 사진(IMAGE)과 동영상(VIDEO)을 같은 그리드에서 다룬다. */
     val kind: MediaKind = MediaKind.IMAGE,
     /** 동영상 길이(ms). 사진은 0. */
-    val durationMs: Long = 0
+    val durationMs: Long = 0,
+    /** v2.2.2: 지금 폰 공용 휴지통(`IS_TRASHED = 1`)에 있는 항목인가. */
+    val trashed: Boolean = false,
+    /** 폰이 자동으로 지울 시각(ms, `DATE_EXPIRES`). 휴지통 항목이 아니면 0. */
+    val expiresAt: Long = 0
 ) {
     /** 촬영일이 없으면 수정일을 쓴다. */
     val time: Long get() = if (takenAt > 0) takenAt else modifiedAt

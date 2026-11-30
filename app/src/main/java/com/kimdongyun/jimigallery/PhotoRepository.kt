@@ -1,20 +1,31 @@
 package com.kimdongyun.jimigallery
 
 import android.Manifest
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.MediaStore
 import com.kimdongyun.jimigallery.core.MediaKind
 import com.kimdongyun.jimigallery.core.PhotoInfo
+import com.kimdongyun.jimigallery.core.TrashPolicy
 
 /** 사진 접근 권한 상태. Android 14+ 의 '일부 사진만 허용'을 '전체 허용'과 구분한다. */
 enum class PhotoAccess {
     ALL,              // 모든 사진 읽기 허용
     PARTIAL_SELECTED, // READ_MEDIA_VISUAL_USER_SELECTED 만 허용 — 고른 사진만 보임
     NONE              // 권한 없음
+}
+
+/** MediaStore 조회에서 휴지통 항목을 어떻게 다를지(v2.2.2). */
+enum class TrashQuery {
+    /** 휴지통에 넣은 것은 빼고 보여 준다(갤러리 기본 목록). */
+    EXCEPT,
+    /** 휴지통에 넣은 것만 보여 준다(휴지통 화면). */
+    ONLY
 }
 
 /** MediaStore 에서 사진·동영상 목록을 읽는다. 원본은 절대 서버로 보내지 않는다. */
@@ -70,7 +81,7 @@ class PhotoRepository(private val ctx: Context) {
     /** 사진만(지미에게 보내는 대상). */
     fun loadAll(): List<PhotoInfo> = queryImages(null, null).sortedByDescending { it.time }
 
-    /** 사진 + 동영상 — 갤러리 화면에 보여 주는 전체 목록. */
+    /** 사진 + 동영상 — 갤러리 화면에 보여 주는 전체 목록. 휴지통에 넣은 사진은 빠진다. */
     fun loadMedia(): List<PhotoInfo> {
         val images = queryImages(null, null)
         val videos = try {
@@ -80,6 +91,17 @@ class PhotoRepository(private val ctx: Context) {
         } catch (e: Exception) {
             emptyList()
         }
+        return (images + videos).sortedByDescending { it.time }
+    }
+
+    /**
+     * v2.2.2 — 지금 폰 공용 휴지통에 있는 사진·동영상만 읽는다(안드로이드 11+).
+     * 휴지통 화면이 이 목록을 보여 준다. 안드로이드 10 이하에서는 빈 목록.
+     */
+    fun loadTrashed(): List<PhotoInfo> {
+        if (!TrashPolicy.usesSystemTrash(Build.VERSION.SDK_INT)) return emptyList()
+        val images = runCatching { queryImages(null, null, TrashQuery.ONLY) }.getOrDefault(emptyList())
+        val videos = runCatching { queryVideos(TrashQuery.ONLY) }.getOrDefault(emptyList())
         return (images + videos).sortedByDescending { it.time }
     }
 
@@ -103,7 +125,11 @@ class PhotoRepository(private val ctx: Context) {
         return loadMedia().filter { it.id in wanted }
     }
 
-    private fun queryImages(selection: String?, selectionArgs: Array<String>?): List<PhotoInfo> {
+    private fun queryImages(
+        selection: String?,
+        selectionArgs: Array<String>?,
+        trash: TrashQuery = TrashQuery.EXCEPT
+    ): List<PhotoInfo> {
         val cols = mutableListOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
@@ -121,12 +147,11 @@ class PhotoRepository(private val ctx: Context) {
             @Suppress("DEPRECATION")
             cols.add(MediaStore.Images.Media.DATA)
         }
+        if (Build.VERSION.SDK_INT >= 30) cols.add(MediaStore.MediaColumns.DATE_EXPIRES)
         val out = ArrayList<PhotoInfo>(2048)
         try {
-            ctx.contentResolver.query(
-                collectionUri(), cols.toTypedArray(), selection, selectionArgs,
-                MediaStore.Images.Media.DATE_TAKEN + " DESC"
-            )?.use { c ->
+            queryCursor(collectionUri(), cols, trash, selection, selectionArgs,
+                MediaStore.Images.Media.DATE_TAKEN + " DESC")?.use { c ->
                 val iId = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                 val iName = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
                 val iMime = c.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
@@ -138,6 +163,8 @@ class PhotoRepository(private val ctx: Context) {
                 val iBucket = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
                 val iPath = if (Build.VERSION.SDK_INT >= 29)
                     c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH) else 8
+                val iExpires = if (Build.VERSION.SDK_INT >= 30)
+                    c.getColumnIndex(MediaStore.MediaColumns.DATE_EXPIRES) else -1
 
                 while (c.moveToNext()) {
                     val id = c.getLong(iId)
@@ -146,6 +173,8 @@ class PhotoRepository(private val ctx: Context) {
                         Build.VERSION.SDK_INT >= 29 -> c.getString(iPath) ?: ""
                         else -> c.getString(iPath)?.substringBeforeLast('/')?.plus("/") ?: ""
                     }
+                    // DATE_EXPIRES 는 초 단위다. 휴지통 항목일 때만 채워진다.
+                    val expires = if (iExpires >= 0) c.getLong(iExpires) * 1000L else 0L
                     out.add(
                         PhotoInfo(
                             id = id,
@@ -159,7 +188,9 @@ class PhotoRepository(private val ctx: Context) {
                             height = c.getInt(iH),
                             bucket = c.getString(iBucket) ?: "기타",
                             relPath = path,
-                            kind = MediaKind.IMAGE
+                            kind = MediaKind.IMAGE,
+                            trashed = trash == TrashQuery.ONLY,
+                            expiresAt = expires
                         )
                     )
                 }
@@ -175,7 +206,7 @@ class PhotoRepository(private val ctx: Context) {
     /** 동영상만 읽는다(사진은 [loadAll]). */
     fun loadVideos(): List<PhotoInfo> = queryVideos()
 
-    private fun queryVideos(): List<PhotoInfo> {
+    private fun queryVideos(trash: TrashQuery = TrashQuery.EXCEPT): List<PhotoInfo> {
         val cols = mutableListOf(
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.DISPLAY_NAME,
@@ -195,8 +226,8 @@ class PhotoRepository(private val ctx: Context) {
             cols.add(MediaStore.Video.Media.DATA)
         }
         val out = ArrayList<PhotoInfo>(256)
-        ctx.contentResolver.query(
-            videoCollectionUri(), cols.toTypedArray(), null, null,
+        queryCursor(
+            videoCollectionUri(), cols, trash, null, null,
             MediaStore.Video.Media.DATE_TAKEN + " DESC"
         )?.use { c ->
             val iId = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
@@ -211,12 +242,15 @@ class PhotoRepository(private val ctx: Context) {
             val iDur = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
             val iPath = if (Build.VERSION.SDK_INT >= 29)
                 c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH) else 8
+            val iExpires = if (Build.VERSION.SDK_INT >= 30)
+                c.getColumnIndex(MediaStore.MediaColumns.DATE_EXPIRES) else -1
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
                 val path = when {
                     Build.VERSION.SDK_INT >= 29 -> c.getString(iPath) ?: ""
                     else -> c.getString(iPath)?.substringBeforeLast('/')?.plus("/") ?: ""
                 }
+                val expires = if (iExpires >= 0) c.getLong(iExpires) * 1000L else 0L
                 out.add(
                     PhotoInfo(
                         id = id,
@@ -231,12 +265,53 @@ class PhotoRepository(private val ctx: Context) {
                         bucket = c.getString(iBucket) ?: "동영상",
                         relPath = path,
                         kind = MediaKind.VIDEO,
-                        durationMs = c.getLong(iDur)
+                        durationMs = c.getLong(iDur),
+                        trashed = trash == TrashQuery.ONLY,
+                        expiresAt = expires
                     )
                 )
             }
         }
         return out
+    }
+
+    /**
+     * v2.2.2 — 휴지통 항목을 빼거나(EXCEPT) 휴지통 항목만(ONLY) 읽는 MediaStore 조회.
+     *
+     * 안드로이드 11(API 30)+ 에서는 `IS_TRASHED` 를 selection 문자열로 쓰지 않고
+     * `QUERY_ARG_MATCH_TRASHED` 로 넘기게 되어 있다. 그래서 Bundle 조회를 쓰고, 기기가
+     * 이 인자를 받지 않으면 null 을 돌려준다(휴지통만 보기에서는 엉뚱한 목록을 보여 주지 않는다).
+     * 기본 조회(EXCEPT)는 Bundle 조회가 실패해도 안드로이드 11+ 는 휴지통을 빼고 주므로
+     * 예전 방식(selection)으로 되돌린다.
+     */
+    private fun queryCursor(
+        uri: Uri,
+        cols: List<String>,
+        trash: TrashQuery,
+        selection: String?,
+        selectionArgs: Array<String>?,
+        sort: String
+    ): android.database.Cursor? {
+        val resolver: ContentResolver = ctx.contentResolver
+        if (Build.VERSION.SDK_INT >= 30) {
+            val args = Bundle().apply {
+                putInt(
+                    MediaStore.QUERY_ARG_MATCH_TRASHED,
+                    if (trash == TrashQuery.ONLY) MediaStore.MATCH_ONLY else MediaStore.MATCH_EXCLUDE
+                )
+                if (!selection.isNullOrBlank()) {
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                    selectionArgs?.let { putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, it) }
+                }
+                putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sort)
+            }
+            try {
+                return resolver.query(uri, cols.toTypedArray(), args, null)
+            } catch (e: Exception) {
+                if (trash == TrashQuery.ONLY) return null
+            }
+        }
+        return resolver.query(uri, cols.toTypedArray(), selection, selectionArgs, sort)
     }
 
     /** 폴더(버킷)별 요약. */

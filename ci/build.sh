@@ -6,7 +6,7 @@
 #     배포 담당이 릴리스 키로 다시 서명해 올린다.
 set -euo pipefail
 
-APP_VERSION="2.2.1"
+APP_VERSION="2.2.2"
 APK_NAME="Jimi-Gallery-v${APP_VERSION}.apk"
 
 if [ -n "${JIMI_KEYSTORE_BASE64:-}" ] && [ -n "${JIMI_KEYSTORE_PASSWORD:-}" ]; then

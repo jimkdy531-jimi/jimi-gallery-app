@@ -28,8 +28,8 @@ android {
         applicationId = "com.kimdongyun.jimigallery"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "2.2.1"
+        versionCode = 12
+        versionName = "2.2.2"
     }
 
     signingConfigs {
@@ -68,6 +68,10 @@ android {
             // Robolectric 테스트는 클래스마다 화면·스레드를 새로 만든다. 스레드/프로세스 수가
             // 제한된 환경(작업 샌드박스)에서도 안정적으로 돌도록 클래스마다 JVM 을 새로 띄운다.
             it.forkEvery = 1
+            // 스레드 수가 적은 기기·샌드박스에서 "unable to create native thread" 로 깨지지 않게
+            // 테스트 JVM 의 스레드 풀·스택을 줄인다(v2.2.2).
+            it.maxHeapSize = "800m"
+            it.jvmArgs("-Xss512k", "-XX:ActiveProcessorCount=1")
             // user.home 이 비정상인 환경에서도 Robolectric 캐시를 만들 수 있게 한다.
             it.systemProperty("user.home", it.project.layout.buildDirectory.asFile.get().absolutePath)
             val jarDir = System.getenv("ROBOLECTRIC_JAR_DIR")

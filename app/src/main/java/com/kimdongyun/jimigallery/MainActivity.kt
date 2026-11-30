@@ -53,6 +53,7 @@ import com.kimdongyun.jimigallery.core.SearchQuery
 import com.kimdongyun.jimigallery.core.TextUtil
 import com.kimdongyun.jimigallery.core.TrashEntry
 import com.kimdongyun.jimigallery.core.TrashLog
+import com.kimdongyun.jimigallery.core.TrashPolicy
 import com.kimdongyun.jimigallery.core.UploadProgress
 import com.kimdongyun.jimigallery.core.UploadStatus
 import com.kimdongyun.jimigallery.core.ViewMode
@@ -94,6 +95,12 @@ class MainActivity : ComponentActivity() {
         private const val DELETE_MODE_PHOTO = 0
         private const val DELETE_MODE_PENDING = 1
         private const val DELETE_MODE_TRASH = 2
+
+        // v2.2.2 — 폰 공용 휴지통 확인창(MediaStore.createTrashRequest) 요청 코드
+        private const val REQ_TRASH = 108
+        private const val REQ_TRASH_RESTORE = 109
+        private const val TRASH_MODE_TRASH = 0
+        private const val TRASH_MODE_RESTORE = 1
     }
 
     private lateinit var prefs: AppPrefs
@@ -179,6 +186,15 @@ class MainActivity : ComponentActivity() {
     private var deleteQueueFromTrash = false
     private var deleteQueueDeleted = 0
     private var deleteMode = DELETE_MODE_PHOTO
+
+    // v2.2.2 — 폰 공용 휴지통. 확인창 1회에 800장까지, 많으면 나눠 차례로 띄운다.
+    private var trashQueue: List<PhotoInfo> = emptyList()
+    private var trashQueueMode = TRASH_MODE_TRASH
+    private var trashQueueDone = 0
+    private var trashQueueNote = ""
+
+    /** 마지막 새로 고침 때 읽은 폰 공용 휴지통 사진(삼성 갤러리와 같은 목록). */
+    private var trashed: List<PhotoInfo> = emptyList()
 
     private var lastJimiStatus: UploadStatus = UploadStatus.IDLE
 
@@ -364,7 +380,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------------------------------------------------------------- data
-    /** 사진 + 동영상(휴지통에 넣은 것은 빼지 않은 원본 목록). */
+    /** 사진 + 동영상 — 폰 공용 휴지통에 넣은 것은 MediaStore 조회에서 이미 빠진 목록. */
     private fun allMedia(): List<PhotoInfo> = (photos + videos).sortedByDescending { it.time }
 
     private fun visibleMedia(): List<PhotoInfo> {
@@ -379,10 +395,15 @@ class MainActivity : ComponentActivity() {
             val vids = if (repo.hasVideoAccess()) {
                 runCatching { repo.loadVideos() }.getOrDefault(emptyList())
             } else emptyList()
+            // v2.2.2 — 폰 공용 휴지통(삼성 갤러리와 같은 곳)의 목록도 함께 읽는다.
+            val trash = if (SystemTrash.canUse()) {
+                runCatching { repo.loadTrashed() }.getOrDefault(emptyList())
+            } else emptyList()
             val access = repo.accessState()
             runOnUiThread {
                 photos = images
                 videos = vids
+                trashed = trash
                 rebuildScreen()
                 val base = if (images.isEmpty() && vids.isEmpty()) "사진이 없습니다. 사진 권한을 확인해 주세요."
                 else buildString {
@@ -1799,17 +1820,24 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- 휴지통
     /**
-     * 앱 안 휴지통 — 파일은 그대로 두고 '지운 사진'으로 표시해 갤러리에서 감춘다.
-     * 복원하면 즉시 돌아오고, 영구 삭제는 안드로이드 확인창을 거친다. v2.2.0: '비우기' 추가.
+     * 휴지통 화면 — v2.2.2 부터 폰 공용 휴지통(안드로이드 11+)을 그대로 보여 준다.
+     *
+     * 예전(v2.2.1 이하)에는 앱 안 목록에서만 감춰 삼성 갤러리에는 사진이 그대로 남았다.
+     * 이제 지운 사진은 폰의 공용 휴지통(삼성 갤러리 휴지통과 같은 곳)으로 가서 두 앱에서 한 번에 빠지고,
+     * 여기서 복원하면 두 앱에 모두 돌아온다. 영구 삭제는 폰에서 지운다.
+     * 안드로이드 10 이하는 예전처럼 앱 안 휴지통(TrashLog)을 쓴다.
      */
     private fun showTrashScreen() {
         content.removeAllViews()
         adapter = null
         heroView = null
-        setHeader("휴지통", "30일 동안 보관 · 복원하면 바로 돌아옵니다")
+        val system = SystemTrash.canUse()
+        setHeader("휴지통", TrashPolicy.subtitle(system))
         val list = trashPhotos()
         screenPhotos = list
         setSelectionActionsForTrash(true)
+        val legacyIds = prefs.trashIds()
+        val legacyHere = list.filter { it.id in legacyIds }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1847,25 +1875,40 @@ class MainActivity : ComponentActivity() {
         })
         root.addView(head)
 
-        val entries = prefs.trashEntries()
-        val expired = TrashLog.expired(entries, System.currentTimeMillis())
         if (list.isEmpty()) {
             root.addView(emptyView("휴지통이 비어 있습니다"))
             return
         }
+
         val now = System.currentTimeMillis()
-        val oldest = entries.minByOrNull { it.deletedAt }
-        root.addView(Ui.text(
-            this,
-            "사진을 골라 아래에서 복원하거나 영구 삭제하세요.\n" +
-                if (expired.isNotEmpty()) "보관 기간이 지난 사진 ${expired.size}개가 있습니다."
-                else "30일이 지나도 저절로 지워지지 않습니다." +
-                    (oldest?.let { "\n가장 오래된 사진: ${TrashLog.statusLine(it, now)}" } ?: ""),
-            13f, Palette.SUB
-        ).apply {
+        val info = StringBuilder(TrashPolicy.screenInfo(system))
+        val soonest = if (system) list.filter { it.expiresAt > 0 }.minByOrNull { it.expiresAt } else null
+        if (soonest != null) {
+            info.append("\n가장 빨리 사라지는 사진: ")
+            info.append(TrashPolicy.daysLeft(soonest.expiresAt, now))
+            info.append("일 뒤 폰이 자동으로 지웁니다")
+        }
+        if (!system) {
+            val entries = prefs.trashEntries()
+            val expired = TrashLog.expired(entries, now)
+            val oldest = entries.minByOrNull { it.deletedAt }
+            if (expired.isNotEmpty()) info.append("\n보관 기간이 지난 사진 ${expired.size}개가 있습니다.")
+            oldest?.let { info.append("\n가장 오래된 사진: ").append(TrashLog.statusLine(it, now)) }
+        }
+        if (system && legacyHere.isNotEmpty()) {
+            info.append("\n").append(TrashPolicy.legacyNotice(legacyHere.size))
+        }
+        root.addView(Ui.text(this, info.toString(), 13f, Palette.SUB).apply {
             setPadding(dp(18), dp(2), dp(18), dp(6))
             Ui.lineSpacing(this, 2f)
         })
+        if (system && legacyHere.isNotEmpty()) {
+            root.addView(Ui.text(this, TrashPolicy.legacyMigrateLabel(legacyHere.size), 14f, Palette.ACCENT, bold = true).apply {
+                setPadding(dp(18), dp(2), dp(18), dp(10))
+                isClickable = true
+                setOnClickListener { migrateLegacyToSystem(legacyHere) }
+            })
+        }
 
         val grid = buildGrid(list)
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -1889,12 +1932,18 @@ class MainActivity : ComponentActivity() {
         root.addView(bar)
     }
 
-    /** 지금 휴지통에 있는 사진(실제 파일이 남아 있는 것만). */
+    /**
+     * 지금 휴지통에 있는 사진 — 폰 공용 휴지통(안드로이드 11+) + 예전 버전 앱 휴지통 기록.
+     * 예전 기록은 사용자가 [migrateLegacyToSystem] 으로 옮기거나 복원할 때까지 함께 보여 준다.
+     */
     private fun trashPhotos(): List<PhotoInfo> {
-        val entries = prefs.trashEntries()
-        if (entries.isEmpty()) return emptyList()
-        val byId = allMedia().associateBy { it.id }
-        return entries.mapNotNull { byId[it.id] }
+        val merged = LinkedHashMap<Long, PhotoInfo>(trashed.size * 2)
+        for (p in trashed) merged[p.id] = p
+        val legacy = prefs.trashIds()
+        if (legacy.isNotEmpty()) {
+            for (p in allMedia()) if (p.id in legacy) merged.putIfAbsent(p.id, p)
+        }
+        return merged.values.sortedByDescending { it.time }
     }
 
     private fun setSelectionActionsForTrash(on: Boolean) {
@@ -1904,33 +1953,153 @@ class MainActivity : ComponentActivity() {
 
     private fun confirmMoveToTrash(list: List<PhotoInfo>) {
         if (list.isEmpty()) return
+        val system = SystemTrash.canUse()
         AlertDialog.Builder(this)
-            .setTitle("${list.size}개를 휴지통으로 옮길까요?")
-            .setMessage("30일 동안 복원할 수 있습니다.\n파일은 지워지지 않고 갤러리에서만 감춥니다.\n휴지통에서 영구 삭제하면 그때 실제로 지워집니다.")
+            .setTitle(TrashPolicy.moveTitle(list.size))
+            .setMessage(TrashPolicy.moveMessage(system))
             .setPositiveButton("휴지통으로") { _, _ -> moveToTrash(list) }
             .setNegativeButton("취소", null)
             .show()
     }
 
+    /**
+     * 휴지통으로 옮기기 — 안드로이드 11+ 는 폰 공용 휴지통(지미 갤러리·삼성 갤러리에서 한 번에 빠짐),
+     * 그 이하는 예전처럼 앱 안 휴지통.
+     */
     private fun moveToTrash(list: List<PhotoInfo>) {
+        if (list.isEmpty()) return
+        if (!SystemTrash.canUse()) {
+            legacyMoveToTrash(list)
+            return
+        }
+        trashQueue = list
+        trashQueueMode = TRASH_MODE_TRASH
+        trashQueueDone = 0
+        trashQueueNote = ""
+        nextTrashBatch()
+    }
+
+    /** 예전 방식 — 앱 안 목록에서만 감춘다(안드로이드 10 이하). */
+    private fun legacyMoveToTrash(list: List<PhotoInfo>) {
         if (list.isEmpty()) return
         val now = System.currentTimeMillis()
         prefs.addToTrash(list.map { TrashLog.from(it, now) })
-        toast("${list.size}개를 휴지통으로 옮겼습니다 · 30일 동안 복원할 수 있습니다")
+        hideSelectionBar()
+        val msg = TrashPolicy.moveDoneLegacy(list.size)
+        toast(msg)
         rebuildScreen()
-        status("휴지통으로 ${list.size}개 옮김 · 30일 동안 복원할 수 있습니다")
+        status(msg)
     }
 
+    /** 예전 앱 휴지통 기록을 폰 공용 휴지통으로 옮긴다(시스템 확인창 1회). */
+    private fun migrateLegacyToSystem(list: List<PhotoInfo>) {
+        if (list.isEmpty()) return
+        if (!SystemTrash.canUse()) {
+            toast("이 기기에서는 공용 휴지통을 쓸 수 없습니다")
+            return
+        }
+        trashQueue = list
+        trashQueueMode = TRASH_MODE_TRASH
+        trashQueueDone = 0
+        trashQueueNote = "예전 앱 휴지통 ${list.size}장을 공용 휴지통으로 옮깁니다"
+        nextTrashBatch()
+    }
+
+    /** 확인창 한 묶음(800장)을 띄운다. 확인창을 못 열면 예전 방식으로 되돌아간다. */
+    private fun nextTrashBatch() {
+        val batch = TrashPolicy.chunk(trashQueue).firstOrNull()
+        if (batch == null) {
+            finishTrashFlow()
+            return
+        }
+        val toTrash = trashQueueMode == TRASH_MODE_TRASH
+        val req = if (toTrash) REQ_TRASH else REQ_TRASH_RESTORE
+        val opened = SystemTrash.open(this, batch.map { Uri.parse(it.uriString) }, toTrash, req)
+        if (opened) return
+
+        val rest = trashQueue
+        trashQueue = emptyList()
+        trashQueueDone = 0
+        val note = trashQueueNote
+        trashQueueNote = ""
+        if (toTrash) {
+            legacyMoveToTrash(rest)
+            status("폰 휴지통 확인창을 열지 못해 앱 휴지통으로 옮겼습니다" + if (note.isBlank()) "" else "\n$note")
+        } else {
+            refreshPhotos(extra = listOfNotNull(note.ifBlank { null }, "복원 확인창을 열지 못했습니다").joinToString("\n"))
+        }
+    }
+
+    /** 사용자가 공용 휴지통 확인창에서 '허용'을 눌렀을 때. 남은 묶음이 있으면 이어서 띄운다. */
+    private fun onTrashBatchApproved() {
+        val batch = TrashPolicy.chunk(trashQueue).firstOrNull()
+        if (batch == null) {
+            finishTrashFlow()
+            return
+        }
+        trashQueue = trashQueue.drop(batch.size)
+        trashQueueDone += batch.size
+        if (trashQueueMode == TRASH_MODE_TRASH) {
+            // 옮긴 사진이 예전 앱 휴지통에도 기록돼 있으면 그 기록은 지운다(같은 사진을 두 번 관리하지 않게).
+            prefs.restoreFromTrash(batch.map { it.id })
+        }
+        if (trashQueue.isNotEmpty()) {
+            status("${trashQueueDone}장 처리 중… 남은 ${trashQueue.size}장 확인 중")
+            nextTrashBatch()
+            return
+        }
+        finishTrashFlow()
+    }
+
+    private fun finishTrashFlow() {
+        val mode = trashQueueMode
+        val count = trashQueueDone
+        val note = trashQueueNote
+        trashQueue = emptyList()
+        trashQueueDone = 0
+        trashQueueNote = ""
+        val msg = when {
+            count <= 0 -> "처리한 사진이 없습니다"
+            mode == TRASH_MODE_RESTORE -> TrashPolicy.restoreDone(count)
+            else -> TrashPolicy.moveDone(count)
+        }
+        hideSelectionBar()
+        toast(msg)
+        refreshPhotos(extra = listOfNotNull(note.ifBlank { null }, msg).joinToString("\n"))
+        status(msg)
+    }
+
+    /** 복원 — 공용 휴지통 사진은 시스템 확인창으로, 예전 앱 휴지통 사진은 바로 되돌린다. */
     private fun restoreFromTrash(list: List<PhotoInfo>) {
         if (list.isEmpty()) {
             toast("복원할 사진이 없습니다")
             return
         }
-        prefs.restoreFromTrash(list.map { it.id })
-        toast("${list.size}개를 복원했습니다")
-        hideSelectionBar()
-        rebuildScreen()
-        status("${list.size}개를 복원했습니다")
+        if (!SystemTrash.canUse()) {
+            prefs.restoreFromTrash(list.map { it.id })
+            val msg = TrashPolicy.restoreDone(list.size)
+            toast(msg)
+            hideSelectionBar()
+            rebuildScreen()
+            status(msg)
+            return
+        }
+        val legacyIds = prefs.trashIds()
+        val legacy = list.filter { it.id in legacyIds }
+        val shared = list.filterNot { it.id in legacyIds }
+        if (legacy.isNotEmpty()) prefs.restoreFromTrash(legacy.map { it.id })
+        if (shared.isEmpty()) {
+            val msg = TrashPolicy.restoreDone(legacy.size)
+            toast(msg)
+            hideSelectionBar()
+            refreshPhotos(extra = msg)
+            return
+        }
+        trashQueue = shared
+        trashQueueMode = TRASH_MODE_RESTORE
+        trashQueueDone = 0
+        trashQueueNote = if (legacy.isEmpty()) "" else "예전 앱 휴지통 ${legacy.size}장은 바로 복원했습니다"
+        nextTrashBatch()
     }
 
     // ---------------------------------------------------------------- tab 3: 정리
@@ -1985,11 +2154,12 @@ class MainActivity : ComponentActivity() {
             listOf("큰 사진 보기" to { openPhotoScreen("큰 사진", "폰 용량을 많이 차지합니다", big) })
         ))
 
-        val trashed = prefs.trashEntries()
+        val trashedNow = trashPhotos()
         box.addView(card(
             "휴지통",
-            if (trashed.isEmpty()) "휴지통이 비어 있습니다."
-            else "${trashed.size}장 · ${TextUtil.formatBytes(TrashLog.totalBytes(trashed))} · 30일 보관",
+            if (trashedNow.isEmpty()) "휴지통이 비어 있습니다."
+            else "${trashedNow.size}장 · ${TextUtil.formatBytes(trashedNow.sumOf { it.size })} · " +
+                (if (SystemTrash.canUse()) "폰 공용 휴지통(30일)" else "30일 보관"),
             listOf(
                 "휴지통 열기" to {
                     currentTab = TAB_FOLDERS
@@ -3131,6 +3301,7 @@ class MainActivity : ComponentActivity() {
             deleteQueueDeleted = n
             deleteQueue = emptyList()
             if (deleteMode != DELETE_MODE_TRASH) jobStore.removePendingDeleteIds(all.map { it.id })
+            else prefs.restoreFromTrash(all.map { it.id })
             "$pendingDeleteMsg — ${n}장 완료"
         }
     }
@@ -3532,6 +3703,20 @@ class MainActivity : ComponentActivity() {
                     status("삭제를 취소했습니다. (SD 카드로 정리한 사진은 그대로 있고, 남은 원본은 나중에 '원본 정리'로 정리할 수 있습니다)")
                     deleteQueue = emptyList()
                     refreshPhotos()
+                }
+            }
+            // v2.2.2 — 폰 공용 휴지통(삼성 갤러리 휴지통과 같은 곳)
+            REQ_TRASH, REQ_TRASH_RESTORE -> {
+                if (resultCode == RESULT_OK) {
+                    onTrashBatchApproved()
+                } else {
+                    val note = trashQueueNote
+                    trashQueue = emptyList()
+                    trashQueueDone = 0
+                    trashQueueNote = ""
+                    val what = if (requestCode == REQ_TRASH) "휴지통으로 옮기는 것을" else "복원을"
+                    status(listOfNotNull(note.ifBlank { null }, "${what} 취소했습니다 — 사진은 그대로 있습니다").joinToString("\n"))
+                    refreshPhotos(extra = "${what} 취소했습니다 — 사진은 그대로 있습니다")
                 }
             }
             REQ_PHOTO -> refreshPhotos()

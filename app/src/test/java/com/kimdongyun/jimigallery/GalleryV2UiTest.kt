@@ -47,6 +47,14 @@ class GalleryV2UiTest {
         RuntimeEnvironment.getApplication()
             .getSharedPreferences("jimi_gallery", android.content.Context.MODE_PRIVATE)
             .edit().clear().commit()
+        // 이 파일의 휴지통 검사는 **예전 방식(앱 안 휴지통, 안드로이드 10 이하)** 을 본다.
+        // v2.2.2 의 폰 공용 휴지통은 SystemTrashUiTest 가 검사한다.
+        SystemTrash.forceLegacy = true
+    }
+
+    @org.junit.After
+    fun clearTrashSwitch() {
+        SystemTrash.reset()
     }
 
     private fun open(): MainActivity =

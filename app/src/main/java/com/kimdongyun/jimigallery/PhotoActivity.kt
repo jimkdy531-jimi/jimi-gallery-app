@@ -52,6 +52,9 @@ class PhotoActivity : ComponentActivity() {
         private const val REQ_DELETE = 201
         private const val REQ_EDIT = 204
 
+        /** v2.2.2 — 폰 공용 휴지통으로 옮기기(MediaStore.createTrashRequest). */
+        private const val REQ_TRASH = 205
+
         fun start(activity: ComponentActivity, photoId: Long, ids: List<Long>, requestCode: Int) {
             val i = Intent(activity, PhotoActivity::class.java)
             i.putExtra(EXTRA_ID, photoId)
@@ -120,7 +123,21 @@ class PhotoActivity : ComponentActivity() {
 
         Thread {
             val all = repo.loadMedia()
-            val picked = if (ids.isEmpty()) all else all.filter { ids.contains(it.id) }
+            val picked = if (ids.isEmpty()) {
+                all
+            } else {
+                val found = all.filter { ids.contains(it.id) }.toMutableList()
+                // v2.2.2 — 휴지통 화면에서 연 사진은 갤러리 목록에 없다. 공용 휴지통에서 이어 읽는다.
+                if (found.size < ids.size && SystemTrash.canUse()) {
+                    val have = found.mapTo(HashSet()) { it.id }
+                    val missing = ids.filterNot { have.contains(it) }.toSet()
+                    if (missing.isNotEmpty()) {
+                        found += runCatching { repo.loadTrashed() }.getOrDefault(emptyList())
+                            .filter { it.id in missing }
+                    }
+                }
+                found
+            }
             runOnUiThread {
                 list = picked
                 index = picked.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
@@ -563,25 +580,51 @@ class PhotoActivity : ComponentActivity() {
         }
     }
 
-    /** 삭제 대신 앱 휴지통으로 — 30일 동안 복원할 수 있다. */
+    /** 삭제 — 안드로이드 11+ 는 폰 공용 휴지통(삼성 갤러리와 같은 곳), 그 이하는 앱 휴지통. */
     private fun trashCurrent() {
         val p = list.getOrNull(index) ?: return
+        if (p.trashed) {
+            toast("이미 휴지통에 있습니다 — 복원은 갤러리의 휴지통에서")
+            return
+        }
+        val system = SystemTrash.canUse()
         AlertDialog.Builder(this)
             .setTitle("휴지통으로 옮길까요?")
-            .setMessage("${p.name}\n30일 동안 복원할 수 있습니다. 파일은 지워지지 않고 갤러리에서만 감춥니다.")
+            .setMessage(
+                "${p.name}\n" + if (system)
+                    "폰 공용 휴지통으로 옮깁니다. 삼성 갤러리에서도 바로 빠집니다."
+                else "30일 동안 복원할 수 있습니다. 파일은 지워지지 않고 갤러리에서만 감춥니다."
+            )
             .setPositiveButton("휴지통으로") { _, _ ->
-                prefs.addToTrash(listOf(TrashLog.from(p, System.currentTimeMillis())))
-                changed = true
-                toast("휴지통으로 옮겼습니다")
-                list = list.filter { it.id != p.id }
-                if (list.isEmpty()) finishWithResult()
-                else {
-                    if (index >= list.size) index = list.size - 1
-                    applyViewer()
+                if (system) {
+                    val opened = SystemTrash.open(this, listOf(Uri.parse(p.uriString)), true, REQ_TRASH)
+                    if (!opened) {
+                        legacyTrash(p)
+                        toast("폰 휴지통 확인창을 열지 못해 앱 휴지통으로 옮겼습니다")
+                    }
+                } else {
+                    legacyTrash(p)
+                    toast("휴지통으로 옮겼습니다")
                 }
             }
             .setNegativeButton("취소", null)
             .show()
+    }
+
+    /** 예전 방식 — 앱 안 목록에서만 감춘다(안드로이드 10 이하). */
+    private fun legacyTrash(p: PhotoInfo) {
+        prefs.addToTrash(listOf(TrashLog.from(p, System.currentTimeMillis())))
+        changed = true
+        removeFromList(p)
+    }
+
+    private fun removeFromList(p: PhotoInfo) {
+        list = list.filter { it.id != p.id }
+        if (list.isEmpty()) finishWithResult()
+        else {
+            if (index >= list.size) index = list.size - 1
+            applyViewer()
+        }
     }
 
     // ---------------------------------------------------------------- 정보(EXIF)
@@ -868,6 +911,19 @@ class PhotoActivity : ComponentActivity() {
             if (list.isEmpty()) finishWithResult() else {
                 if (index >= list.size) index = list.size - 1
                 applyViewer()
+            }
+        }
+        // v2.2.2 — 폰 공용 휴지통으로 옮겼다.
+        if (requestCode == REQ_TRASH) {
+            val p = list.getOrNull(index) ?: return
+            if (resultCode == RESULT_OK) {
+                // 예전 앱 휴지통 기록이 있으면 지운다(같은 사진을 두 번 관리하지 않게).
+                prefs.restoreFromTrash(listOf(p.id))
+                changed = true
+                toast("휴지통으로 옮겼습니다 · 삼성 갤러리에서도 빠졌습니다")
+                removeFromList(p)
+            } else {
+                toast("휴지통으로 옮기지 않았습니다")
             }
         }
     }
