@@ -15,4 +15,9 @@
     <item name="albumSelBar" type="id" />
     <item name="selectCircle" type="id" />
     <item name="heroBox" type="id" />
+    <item name="pickGrid" type="id" />
+    <item name="pickCount" type="id" />
+    <item name="pickConfirm" type="id" />
+    <item name="pickCancel" type="id" />
+    <item name="pickBar" type="id" />
 </resources>

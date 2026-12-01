@@ -138,6 +138,22 @@ class MainActivity : ComponentActivity() {
     private var columns = 3
     private var adapter: GalleryListAdapter? = null
 
+    // ---------------------------------------------------------------- v2.2.3 스크롤 자리 기억
+    /** 한 화면(사진·앨범 상세·휴지통)에서 보던 스크롤 자리. 첫 보이는 줄과 그 줄의 사진으로 기억한다. */
+    private data class ScrollAnchor(val photoId: Long, val row: Int, val top: Int)
+
+    /** 화면 이름표별로 기억해 둔 스크롤 자리 — 사진을 보고 돌아오거나 목록이 새로 고쳐져도 같은 자리로 간다. */
+    private val scrollAnchors = HashMap<String, ScrollAnchor>()
+
+    /** 뷰어에서 마지막으로 본 사진 — 좌우로 넘겨 다른 사진을 봤으면 그 사진 자리로 따라간다. */
+    private var lastOpenedPhotoId = -1L
+
+    /** 목록을 새로 읽은 뒤 이 사진 자리로 가야 한다(뷰어에서 바꾼 것이 있을 때). */
+    private var focusAfterReload = -1L
+
+    /** 지금 화면에 깔린 그리드의 이름표 — 탭을 바꾸기 직전에도 올바른 자리를 기억하려고 둔다. */
+    private var currentGridKey: String? = null
+
     private var gridDrag: GridDragSelector? = null
     private var busy = false
 
@@ -388,8 +404,8 @@ class MainActivity : ComponentActivity() {
         return allMedia().filter { it.id !in trashed }
     }
 
-    private fun refreshPhotos(extra: String? = null) {
-        status("사진 목록을 읽는 중…")
+    private fun refreshPhotos(extra: String? = null, silent: Boolean = false) {
+        if (!silent) status("사진 목록을 읽는 중…")
         Thread {
             val images = repo.loadAll()
             val vids = if (repo.hasVideoAccess()) {
@@ -415,7 +431,7 @@ class MainActivity : ComponentActivity() {
                 val notice = if (access == PhotoAccess.PARTIAL_SELECTED)
                     UploadProgress.partialAccessNote()
                 else null
-                status(listOfNotNull(base, notice, extra).joinToString("\n"))
+                if (!silent) status(listOfNotNull(base, notice, extra).joinToString("\n"))
             }
         }.start()
     }
@@ -437,6 +453,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun rebuildScreen() {
+        // v2.2.3 — 다시 그리기 전에 보던 자리를 기억해 두었다가, 같은 화면을 그리면 그 자리로 돌아간다.
+        rememberGridScroll()
         applyFilter()
         when (currentTab) {
             TAB_PHOTOS -> showPhotosScreen()
@@ -546,6 +564,7 @@ class MainActivity : ComponentActivity() {
 
         val grid = buildGrid(filtered, hero = hero)
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        restoreGridScroll(grid, gridScreenKey() ?: "photos")
         Ui.riseIn(grid)
     }
 
@@ -712,6 +731,66 @@ class MainActivity : ComponentActivity() {
         return walk(content)
     }
 
+    // ---------------------------------------------------------------- v2.2.3 스크롤 자리 복원
+    /**
+     * 지금 그리드가 보이는 자리를 화면 이름표로 기억한다.
+     * 사진을 열었다 돌아오거나, 즐겨찾기·삭제처럼 목록을 다시 그릴 때 이 자리로 돌아간다.
+     */
+    private fun rememberGridScroll() {
+        val key = currentGridKey ?: gridScreenKey() ?: return
+        val ad = adapter ?: return
+        val grid = findGrid() ?: return
+        val first = grid.firstVisiblePosition
+        if (first < 0) return
+        val top = grid.getChildAt(0)?.top ?: 0
+        scrollAnchors[key] = ScrollAnchor(anchorIdAt(ad, first), first, top)
+    }
+
+    /** 그리드 줄 [row] 에서 시작하는 첫 사진의 id(사진 줄이 아니면 -1). */
+    private fun anchorIdAt(ad: GalleryListAdapter, row: Int): Long =
+        (ad.rows.getOrNull(row) as? GalleryListAdapter.Row.PhotoRow)?.photos?.firstOrNull()?.id ?: -1L
+
+    /** 화면 이름표 — 필터·보기 단위까지 넣어 화면마다 따로 기억한다. 그리드가 없는 화면은 null. */
+    private fun gridScreenKey(): String? = when {
+        currentTab == TAB_PHOTOS ->
+            "photos:${viewMode}:${typeFilter}:${albumFilter ?: ""}:${photoOrder}:$searchQuery"
+        currentTab == TAB_FOLDERS && trashScreen -> "trash"
+        currentTab == TAB_FOLDERS && albumDetail != null -> "album:" + albumDetail!!.key
+        else -> null
+    }
+
+    /** 그리드를 만든 직후, 그 화면에서 보던 자리로 돌아간다. 사진 id 로 찾아 줄이 밀려도 따라간다. */
+    private fun restoreGridScroll(grid: PinchGridView, key: String) {
+        currentGridKey = key
+        val ad = adapter ?: return
+        if (ad.count == 0) return
+        val focus = focusAfterReload
+        focusAfterReload = -1L
+        val anchor = if (focus > 0) ScrollAnchor(focus, 0, 0) else scrollAnchors[key] ?: return
+        if (anchor.photoId <= 0 && anchor.row <= 0 && anchor.top == 0) return
+        val byPhoto = rowOfPhoto(ad, anchor.photoId)
+        val row = if (byPhoto >= 0) byPhoto else anchor.row.coerceIn(0, ad.count - 1)
+        // 사진으로 찾았으면 그 사진이 화면 맨 위에 오게, 아니면 기억한 위치만큼 띄운다.
+        grid.setSelectionFromTop(row, if (byPhoto >= 0) 0 else anchor.top)
+    }
+
+    /** 이 사진이 들어 있는 줄 번호(없으면 -1). */
+    private fun rowOfPhoto(ad: GalleryListAdapter, id: Long): Int {
+        if (id <= 0) return -1
+        ad.rows.forEachIndexed { i, r ->
+            if (r is GalleryListAdapter.Row.PhotoRow && r.photos.any { it.id == id }) return i
+        }
+        return -1
+    }
+
+    /** 뷰어에서 좌우로 넘겨 본 사진 자리로 부드럽게 따라간다. */
+    private fun scrollGridToPhoto(id: Long) {
+        val grid = findGrid() ?: return
+        val ad = adapter ?: return
+        val row = rowOfPhoto(ad, id)
+        if (row >= 0) grid.setSelectionFromTop(row, 0)
+    }
+
     private fun cellPx(): Int {
         val w = resources.displayMetrics.widthPixels
         // 좌우 1dp 여백 + 칸 사이 2dp(1dp×2) 간격
@@ -797,6 +876,9 @@ class MainActivity : ComponentActivity() {
 
     /** 사진을 크게 연다(뷰어). 선택 중에도 ⤢ 로 그 사진만 볼 수 있다. */
     private fun openViewer(p: PhotoInfo) {
+        // v2.2.3 — 뷰어를 닫았을 때 보던 자리로 돌아오도록 지금 자리를 기억한다.
+        rememberGridScroll()
+        lastOpenedPhotoId = p.id
         PhotoActivity.start(this, p.id, screenPhotos.map { it.id }, REQ_PHOTO)
     }
 
@@ -1496,6 +1578,7 @@ class MainActivity : ComponentActivity() {
         }
         val grid = buildGrid(list)
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        restoreGridScroll(grid, gridScreenKey() ?: "album:" + a.key)
         Ui.riseIn(grid)
     }
 
@@ -1912,6 +1995,7 @@ class MainActivity : ComponentActivity() {
 
         val grid = buildGrid(list)
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        restoreGridScroll(grid, "trash")
 
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2266,6 +2350,7 @@ class MainActivity : ComponentActivity() {
         }
         ad.rows = rows
         screenPhotos = groups.flatMap { it.photos }
+        currentGridKey = null
         attachGrid(grid, ad)
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -2300,6 +2385,7 @@ class MainActivity : ComponentActivity() {
             root.addView(emptyView("해당 사진이 없습니다"))
             return
         }
+        currentGridKey = null
         val grid = buildGrid(list)
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -3722,7 +3808,19 @@ class MainActivity : ComponentActivity() {
                     refreshPhotos(extra = msg)
                 }
             }
-            REQ_PHOTO -> refreshPhotos()
+            REQ_PHOTO -> {
+                // v2.2.3 — 뷰어를 닫으면 보던 자리로 돌아온다.
+                val lastId = data?.getLongExtra(PhotoActivity.EXTRA_LAST_ID, -1L) ?: -1L
+                val seen = if (lastId > 0) lastId else lastOpenedPhotoId
+                if (resultCode == RESULT_OK) {
+                    // 뷰어에서 바꾼 것(즐겨찾기·편집·삭제 등)이 있으면 목록만 다시 읽고, 보던 자리를 지킨다.
+                    focusAfterReload = seen
+                    refreshPhotos(silent = true)
+                } else if (seen > 0 && seen != lastOpenedPhotoId) {
+                    // 좌우로 넘겨 다른 사진을 봤다 — 그 사진이 보이는 자리로 따라간다.
+                    scrollGridToPhoto(seen)
+                }
+            }
             REQ_MAKE -> {
                 if (resultCode == RESULT_OK) refreshPhotos(extra = "만든 사진을 갤러리에 저장했습니다")
             }

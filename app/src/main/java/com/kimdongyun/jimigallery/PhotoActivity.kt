@@ -48,6 +48,9 @@ class PhotoActivity : ComponentActivity() {
         private const val EXTRA_ID = "photo_id"
         private const val EXTRA_IDS = "photo_ids"
         private const val EXTRA_SLIDESHOW_MS = "slideshow_ms"
+
+        /** v2.2.3 — 결과에 실어 보내는 '마지막으로 보던 사진 id'. 그리드가 그 사진 자리로 따라간다. */
+        const val EXTRA_LAST_ID = "last_photo_id"
         private const val REQ_WRITE = 203
         private const val REQ_DELETE = 201
         private const val REQ_EDIT = 204
@@ -931,7 +934,12 @@ class PhotoActivity : ComponentActivity() {
     // ---------------------------------------------------------------- 마무리
     private fun finishWithResult() {
         video.release()
-        setResult(if (changed) RESULT_OK else RESULT_CANCELED)
+        // v2.2.3 — 마지막으로 보던 사진을 결과에 실어 보낸다(좌우로 넘겨 봤으면 그 자리로 돌아가게).
+        val lastId = list.getOrNull(index)?.id ?: -1L
+        setResult(
+            if (changed) RESULT_OK else RESULT_CANCELED,
+            Intent().putExtra(EXTRA_LAST_ID, lastId)
+        )
         finish()
     }
 

@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RectF
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -33,6 +34,7 @@ import androidx.activity.OnBackPressedCallback
 import com.kimdongyun.jimigallery.core.AdjustSpec
 import com.kimdongyun.jimigallery.core.CropRect
 import com.kimdongyun.jimigallery.core.EditNames
+import com.kimdongyun.jimigallery.core.EditDate
 import com.kimdongyun.jimigallery.core.EditSpec
 import com.kimdongyun.jimigallery.core.PhotoInfo
 import java.io.InputStream
@@ -89,6 +91,13 @@ class PhotoEditorActivity : ComponentActivity() {
     private var relPath = ""
     private var takenAt = 0L
     private var photoId = -1L
+
+    // v2.2.3 — 편집해서 저장해도 원본 날짜를 지킨다. 저장 전에 원본에서 읽어 둔다.
+    /** 편집본에 남길 촬영일(ms). 0 이면 원본에 촬영일이 없다는 뜻. */
+    private var shotAt = 0L
+    /** 원본의 수정일(ms). 촬영일이 없는 사진은 이 날짜를 지켜 정렬 자리가 바뀌지 않게 한다. */
+    private var originalModifiedAt = 0L
+    private var datesResolved = false
 
     private var source: Bitmap? = null
     private var previewBitmap: Bitmap? = null
@@ -453,6 +462,7 @@ class PhotoEditorActivity : ComponentActivity() {
             return
         }
         Thread {
+            resolveDates()
             val bmp = decode(u, PhotoRenderer.MAX_PREVIEW_SIDE)
             runOnUiThread {
                 if (bmp == null) {
@@ -466,6 +476,50 @@ class PhotoEditorActivity : ComponentActivity() {
                 renderPreview()
             }
         }.start()
+    }
+
+    /**
+     * v2.2.3 — 원본의 촬영일·수정일을 읽는다.
+     *
+     * MediaStore 의 `DATE_TAKEN`·`DATE_MODIFIED` 를 먼저 보고, 촬영일이 없으면
+     * 파일 EXIF(`TAG_DATETIME_ORIGINAL` → `TAG_DATETIME_DIGITIZED` → `TAG_DATETIME`)를 본다.
+     * 편집 화면이 넘겨받은 값은 마지막 대비값으로만 쓴다.
+     */
+    private fun resolveDates() {
+        if (datesResolved) return
+        datesResolved = true
+        val u = uri ?: return
+        var dateTaken = 0L
+        var modified = 0L
+        try {
+            contentResolver.query(
+                u,
+                arrayOf(MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_MODIFIED),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    dateTaken = c.getLong(0)
+                    modified = c.getLong(1) * 1000L
+                }
+            }
+        } catch (e: Exception) {
+            // 값이 없으면 EXIF 로 넘어간다.
+        }
+        var original: String? = null
+        var digitized: String? = null
+        var dateTime: String? = null
+        try {
+            contentResolver.openInputStream(u)?.use { input ->
+                val exif = ExifInterface(input)
+                original = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                digitized = exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+                dateTime = exif.getAttribute(ExifInterface.TAG_DATETIME)
+            }
+        } catch (e: Exception) {
+            // EXIF 가 없는 사진(PNG·스크린샷 등)도 있다.
+        }
+        originalModifiedAt = modified
+        shotAt = EditDate.shotAt(dateTaken, original, digitized, dateTime, takenAt)
     }
 
     private fun decode(u: Uri, maxSide: Int): Bitmap? {
@@ -671,6 +725,7 @@ class PhotoEditorActivity : ComponentActivity() {
         saving = true
         busy.visibility = View.VISIBLE
         Thread {
+            resolveDates()
             val full = decode(u, PhotoRenderer.MAX_SAVE_SIDE)
             if (full == null) {
                 runOnUiThread {
@@ -751,8 +806,8 @@ class PhotoEditorActivity : ComponentActivity() {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            if (takenAt > 0) put(MediaStore.Images.Media.DATE_TAKEN, takenAt)
-            put(MediaStore.Images.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000L)
+            if (shotAt > 0) put(MediaStore.Images.Media.DATE_TAKEN, shotAt)
+            put(MediaStore.Images.Media.DATE_MODIFIED, EditDate.modifiedSeconds(originalModifiedAt, System.currentTimeMillis()))
         }
         val collection = if (Build.VERSION.SDK_INT >= 29) {
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -769,6 +824,8 @@ class PhotoEditorActivity : ComponentActivity() {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }, null, null)
         }
+        // v2.2.3 — 저장한 시각이 아니라 원본 촬영일로 남긴다.
+        applyOriginalDates(target)
         val id = try { ContentUris.parseId(target) } catch (e: Exception) { -1L }
         val size = contentResolver.query(
             target, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null
@@ -790,7 +847,46 @@ class PhotoEditorActivity : ComponentActivity() {
             }
             return null
         }
-        return bmp.byteCount to photoId
+        // v2.2.3 — 사진을 다시 쓰면 EXIF 촬영일이 사라지고 MediaStore 가 '오늘'로 바꿔 버린다.
+        // 원본에서 읽어 둔 촬영일·수정일을 파일과 MediaStore 양쪽에 다시 새긴다.
+        applyOriginalDates(u)
+        val size = contentResolver.query(
+            u, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null
+        )?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } ?: 0L
+        return (if (size > 0) size.toInt() else bmp.byteCount) to photoId
+    }
+
+    /**
+     * v2.2.3 — 원본 촬영일·수정일을 저장한 파일에 다시 적는다.
+     *
+     * ① 파일 EXIF 에 `TAG_DATETIME_ORIGINAL`·`TAG_DATETIME_DIGITIZED` 를 새긴다(다른 EXIF 는 그대로).
+     * ② MediaStore 의 `DATE_TAKEN`·`DATE_MODIFIED` 도 원본 값으로 돌려 놓는다.
+     * 촬영일을 모르면(EXIF 도 DATE_TAKEN 도 없는 사진) 수정일만 원래대로 돌려 정렬 자리를 지킨다.
+     */
+    private fun applyOriginalDates(u: Uri) {
+        if (shotAt > 0) restoreExifDate(u)
+        val values = ContentValues()
+        if (shotAt > 0) values.put(MediaStore.Images.Media.DATE_TAKEN, shotAt)
+        values.put(
+            MediaStore.Images.Media.DATE_MODIFIED,
+            EditDate.modifiedSeconds(originalModifiedAt, System.currentTimeMillis())
+        )
+        runCatching { contentResolver.update(u, values, null, null) }
+    }
+
+    /** 파일에 원본 촬영일(EXIF)을 다시 새긴다. 못 새겨도 MediaStore 날짜는 [applyOriginalDates] 가 고친다. */
+    private fun restoreExifDate(u: Uri) {
+        val text = EditDate.formatExif(shotAt) ?: return
+        try {
+            contentResolver.openFileDescriptor(u, "rw")?.use { pfd ->
+                val exif = ExifInterface(pfd.fileDescriptor)
+                exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, text)
+                exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, text)
+                exif.saveAttributes()
+            }
+        } catch (e: Exception) {
+            // EXIF 쓰기를 지원하지 않는 기기·형식이면 MediaStore 값으로만 지킨다.
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
