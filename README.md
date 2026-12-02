@@ -2,7 +2,7 @@
 
 김동윤 님의 폰 사진을 **삼성 갤러리처럼 매일 보고, SD 카드로 정리하고, 지미에게 분류를 맡기는** 안드로이드 앱입니다.
 
-- 설치 파일: Releases 의 `Jimi-Gallery-v2.2.4.apk` (같은 패키지·같은 키로 서명 → 덮어쓰기 업데이트)
+- 설치 파일: Releases 의 `Jimi-Gallery-v2.2.5.apk` (같은 패키지·같은 키로 서명 → 덮어쓰기 업데이트)
 - 서울 서버 API: `https://3-36-0-31.sslip.io/gallery` (health: `/gallery/health`)
 
 ## 핵심 원칙

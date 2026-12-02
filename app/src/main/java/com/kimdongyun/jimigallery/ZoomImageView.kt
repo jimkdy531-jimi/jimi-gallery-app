@@ -316,6 +316,12 @@ class ZoomImageView @JvmOverloads constructor(
                 if (dismissing) {
                     dismissing = false
                     val shouldClose = movedY > height * 0.16f || vy > 900f
+                    if (!shouldClose) {
+                        // v2.2.5 — 닫지 않고 손을 뗐으면 사진을 제자리로 되돌린다(밀린 채 남지 않게).
+                        ty = 0f
+                        clamp()
+                        applyMatrix()
+                    }
                     onDismissEnd(if (shouldClose) 1f else 0f)
                     return true
                 }

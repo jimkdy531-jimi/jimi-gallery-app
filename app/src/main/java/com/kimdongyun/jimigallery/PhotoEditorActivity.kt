@@ -34,8 +34,11 @@ import com.kimdongyun.jimigallery.core.AdjustSpec
 import com.kimdongyun.jimigallery.core.CropRect
 import com.kimdongyun.jimigallery.core.EditNames
 import com.kimdongyun.jimigallery.core.EditDate
+import com.kimdongyun.jimigallery.core.EditSaveFiles
 import com.kimdongyun.jimigallery.core.EditSpec
 import com.kimdongyun.jimigallery.core.PhotoInfo
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 
 /**
@@ -101,9 +104,19 @@ class PhotoEditorActivity : ComponentActivity() {
     private var anchorAt = 0L
     /** 원본 사진 파일의 실제 경로. 파일 수정 시각을 되돌릴 때 쓴다. */
     private var filePath: String? = null
-    /** 저장한 사진의 날짜가 실제로 원본으로 남았는가(토스트 안내용). */
-    private var datesKept = true
+    /** 저장한 사진의 날짜가 어디까지 남았는가 — 안내 문구를 정한다(v2.2.5). */
+    private var dateState = DateState.KEPT
     private var datesResolved = false
+
+    /** v2.2.5 — 저장한 사진의 날짜 상태. */
+    private enum class DateState {
+        /** 사진 목록도, 파일도 원본 날짜다. */
+        KEPT,
+        /** 파일에는 새겼지만 목록이 아직 다시 읽기 전이다. */
+        FILE_ONLY,
+        /** 어느 쪽에도 남기지 못했다. */
+        MISSED
+    }
     private val dates by lazy { MediaDates(this) }
 
     private var source: Bitmap? = null
@@ -766,8 +779,48 @@ class PhotoEditorActivity : ComponentActivity() {
         val label = EditDate.shortLabel(anchorAt)
         return when {
             label.isEmpty() -> ""
-            datesKept -> " · 원래 날짜($label) 그대로"
+            dateState == DateState.KEPT -> " · 원래 날짜($label) 그대로"
+            dateState == DateState.FILE_ONLY -> " · 원래 날짜($label)로 파일에 새겼습니다"
             else -> " · 날짜($label)는 폰 갤러리에 반영되지 않았습니다"
+        }
+    }
+
+    /**
+     * v2.2.5 — 저장할 바이트를 **앱 안 임시 파일**에 먼저 쓰고, 그 일반 파일에 원본 날짜(EXIF)를
+     * 새긴 뒤 **다시 읽어 확인**한다.
+     *
+     * 삼성 갤럭시(Android 14/15)의 FUSE MediaProvider 는 사진 파일을 연 FD 로는 EXIF 저장을
+     * 조용히 실패시킨다. 앱 전용 cacheDir 파일에는 그 제약이 없으므로, 여기서 날짜를 박아 두고
+     * 확인된 바이트를 그대로 MediaStore 로 복사하면 사진 목록이 처음 읽는 순간부터 날짜가 맞는다.
+     *
+     * @return EXIF 촬영일까지 새겨진 임시 파일. 만들지 못하면 null(부르는 쪽이 기존 방식으로 쓴다).
+     */
+    private fun writeTemp(bmp: Bitmap): File? {
+        val dir = cacheDir ?: return null
+        val tmp = File(dir, EditSaveFiles.TEMP_NAME)
+        return try {
+            tmp.parentFile?.mkdirs()
+            FileOutputStream(tmp).use { out ->
+                if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)) return null
+                out.flush()
+            }
+            if (anchorAt > 0) EditSaveFiles.writeDate(tmp, anchorAt)
+            tmp
+        } catch (e: Exception) {
+            tmp.delete()
+            null
+        } catch (e: OutOfMemoryError) {
+            tmp.delete()
+            null
+        }
+    }
+
+    /** 앱 안 임시 파일을 지운다(성공·실패와 무관하게 늘). */
+    private fun dropTemp(tmp: File?) {
+        try {
+            tmp?.delete()
+        } catch (e: Exception) {
+            // 지우지 못해도 다음 저장이 같은 이름으로 덮어쓴다.
         }
     }
 
@@ -815,22 +868,38 @@ class PhotoEditorActivity : ComponentActivity() {
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         }
         val target = contentResolver.insert(collection, values) ?: return null
-        contentResolver.openOutputStream(target)?.use { out ->
-            bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
-            out.flush()
-        } ?: return null
-        // v2.2.4 — 발행(IS_PENDING=0) 전에 파일 EXIF 에 원본 날짜를 새긴다.
-        // 발행 때 도는 스캔이 이 EXIF 를 읽어 DATE_TAKEN 을 채운다(앱이 보낸 값은 무시되기 때문).
-        if (anchorAt > 0) dates.writeExifDate(target, anchorAt)
+        // v2.2.5 — 앱 안 임시 파일에 먼저 쓰고 EXIF 를 새긴 뒤, 확인된 바이트를 그대로 복사한다.
+        // (발행 때 도는 스캔이 이 EXIF 를 읽는다. 예전처럼 FD 로 나중에 새기면 삼성 갤럭시에서 실패했다.)
+        val tmp = writeTemp(bmp)
+        try {
+            val wrote = try {
+                contentResolver.openOutputStream(target)?.use { out ->
+                    if (tmp != null) EditSaveFiles.copyBytes(tmp, out)
+                    else {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                        out.flush()
+                    }
+                } != null
+            } catch (e: Exception) {
+                false
+            }
+            if (!wrote) {
+                // 실패한 빈 항목을 목록에 남기지 않는다(보이지 않는 깨진 사진이 쌓이지 않게).
+                runCatching { contentResolver.delete(target, null, null) }
+                return null
+            }
+        } finally {
+            dropTemp(tmp)
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             contentResolver.update(target, ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }, null, null)
         }
         // 발행 뒤에는 실제 파일 이름이 정해지므로 수정 시각까지 원본으로 되돌리고,
-        // 목록에 정말 그 날짜로 남았는지 확인한다(안 되면 몇 번 더 시도).
+        // 목록에 정말 그 날짜로 남았는지 확인한다(안 되면 몇 번 더 시도·재스캔).
         val copyPath = dates.pathOf(target)
-        datesKept = dates.stamp(target, anchorAt, copyPath, writeExif = false)
+        noteStamp(dates.stamp(target, anchorAt, copyPath, writeExif = false))
         val id = try { ContentUris.parseId(target) } catch (e: Exception) { -1L }
         val size = contentResolver.query(
             target, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null
@@ -841,13 +910,24 @@ class PhotoEditorActivity : ComponentActivity() {
     /** 원본 덮어쓰기 — 같은 파일에 다시 쓴다. */
     private fun writeOver(bmp: Bitmap): Pair<Int, Long>? {
         val u = uri ?: return null
+        // v2.2.5 — 이 저장의 핵심: 원본 날짜가 박힌 바이트를 먼저 만들어 두고 그대로 덮어쓴다.
+        // 그러면 MediaProvider 가 파일을 닫으며 스캔할 때 즉시 원래 DATE_TAKEN 을 읽는다.
+        val tmp = writeTemp(bmp)
         try {
-            contentResolver.openOutputStream(u, "wt")?.use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                out.flush()
-            } ?: return null
-        } catch (e: SecurityException) {
-            return null
+            try {
+                val out = contentResolver.openOutputStream(u, "wt") ?: return null
+                out.use {
+                    if (tmp != null) EditSaveFiles.copyBytes(tmp, it)
+                    else {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
+                        it.flush()
+                    }
+                }
+            } catch (e: SecurityException) {
+                return null
+            }
+        } finally {
+            dropTemp(tmp)
         }
         // v2.2.4 — 사진을 다시 쓰면 EXIF 촬영일이 사라지고 파일 시각이 '지금'이 된다.
         // 원본에서 읽어 둔 날짜를 파일(EXIF·수정 시각)에 새기고, 목록(MediaStore)이 그것을 읽었는지 확인한다.
@@ -869,8 +949,19 @@ class PhotoEditorActivity : ComponentActivity() {
      * @return 원본 날짜가 실제로 남았으면 true.
      */
     private fun applyOriginalDates(u: Uri): Boolean {
-        datesKept = dates.stamp(u, anchorAt, filePath)
-        return datesKept
+        val stamp = dates.stamp(u, anchorAt, filePath)
+        noteStamp(stamp)
+        return stamp.kept
+    }
+
+    /** 저장 뒤 확인 결과를 안내 문구 상태로 적어 둔다. */
+    private fun noteStamp(stamp: MediaDates.Stamp) {
+        dateState = when {
+            anchorAt <= 0 -> DateState.KEPT
+            stamp.storeOk -> DateState.KEPT
+            stamp.fileOk -> DateState.FILE_ONLY
+            else -> DateState.MISSED
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

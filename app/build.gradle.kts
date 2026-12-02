@@ -28,8 +28,8 @@ android {
         applicationId = "com.kimdongyun.jimigallery"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "2.2.4"
+        versionCode = 15
+        versionName = "2.2.5"
     }
 
     signingConfigs {
@@ -92,6 +92,14 @@ android {
 dependencies {
     // 표준 뒤로가기(OnBackPressedDispatcher)를 쓰기 위해 ComponentActivity 를 쓴다.
     implementation("androidx.activity:activity:1.7.0")
+
+    // v2.2.5 — 사진 크게 보기를 ViewPager2 로 바꾼다(옆 사진이 끊김 없이 따라 넘어오게).
+    implementation("androidx.viewpager2:viewpager2:1.0.0")
+    // ViewPager2 가 물고 오는 예전 RecyclerView(1.1.0) 대신, 지금 쓰는 API 가 있는 판을 쓴다.
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    // v2.2.5 — 앱 안 임시 파일(일반 파일)에 EXIF 를 확실히 새기기 위해 androidx 구현을 쓴다.
+    // (android.media.ExifInterface 는 MediaStore FD 에서 조용히 실패한다.)
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

@@ -2,33 +2,34 @@ package com.kimdongyun.jimigallery
 
 import android.content.ContentValues
 import android.content.Context
-import android.media.ExifInterface
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.exifinterface.media.ExifInterface
 import com.kimdongyun.jimigallery.core.EditDate
 import com.kimdongyun.jimigallery.core.SavedFileDates
 import java.io.File
 
 /**
- * v2.2.4 — 편집해서 저장한 사진이 '오늘' 사진으로 올라가지 않게 원본 날짜를 지키는 일.
+ * v2.2.5 — 편집해서 저장한 사진이 '오늘' 사진으로 올라가지 않게 원본 날짜를 지키는 일.
  *
- * ## 왜 v2.2.3 으로는 안 됐나 (원인)
+ * ## 왜 v2.2.4 로는 안 됐나 (원인)
  * 안드로이드 11+ 의 MediaProvider 는 앱이 보낸 `DATE_TAKEN`·`DATE_MODIFIED` 갱신을
- * **받아 주지 않는다**(`sMutableColumns` 에 없는 열은 "Ignoring mutation of …" 로 버린다).
- * 그 값들은 '파일에서 다시 읽어 채우는 값'이기 때문이다. 버리는 대신 그 자리에서
- * 파일을 다시 스캔하므로, 결국 사진 목록의 날짜는 **파일 자신의 EXIF 와 수정 시각(mtime)** 이 정한다.
- * v2.2.3 은 촬영일이 없는 사진에는 아무것도 새기지 않았고(`shotAt == 0`), 파일을 새로 썼으니
- * mtime 은 '지금' → 목록의 `DATE_MODIFIED` 도 '지금' → `DATE_TAKEN` 도 비어 최신순 맨 위로 올라갔다.
+ * **받아 주지 않는다**(그 값들은 '파일에서 다시 읽어 채우는 값'이라 버린다). 버리는 대신
+ * 그 자리에서 파일을 다시 읽으므로, 사진 목록의 날짜는 **파일 자신의 EXIF 촬영일**이 정한다.
+ * v2.2.4 는 저장한 **뒤에** `openFileDescriptor(u, "rw")` 로 EXIF 를 새겼는데, 삼성 갤럭시
+ * (Android 14/15)의 FUSE MediaProvider 에서는 이 쓰기가 조용히 실패했다. 그래서 EXIF 가 없는
+ * 파일이 스캔되어 '오늘' 로 올라갔다.
  *
- * ## 그래서 이렇게 고친다
- * 1. 저장할 때 **파일 EXIF 에 원본 날짜를 새긴다** — 촬영일이 없던 사진은 원본 수정일을 촬영일로 승계.
- * 2. **파일 수정 시각을 원본으로 되돌린다**(mtime) — EXIF 가 없는 형식(스크린샷 PNG 등)도 날짜가 남는다.
- * 3. MediaStore 에 한 번 더 원본 값을 보낸다 — 안드로이드 10 이하에서는 이 값이 그대로 들어가고,
- *    11+ 에서는 값은 무시되지만 **파일을 다시 스캔하게 만드는 신호**가 된다.
- * 4. 스캔이 끝난 뒤 값을 되읽어 **정말 원본 날짜로 남았는지 확인**하고, 아니면 몇 번 더 새긴다.
+ * ## v2.2.5 의 방식
+ * 1. 편집본은 **앱 안 임시 파일**에 먼저 쓰고, 그 일반 파일 경로에 EXIF 촬영일을 새긴 뒤
+ *    **다시 읽어 확인**한다([com.kimdongyun.jimigallery.core.EditSaveFiles]).
+ * 2. 확인된 바이트를 그대로 MediaStore 로 복사한다 — 목록이 처음 읽는 순간부터 날짜가 맞다.
+ * 3. 그래도 **파일 수정 시각(mtime)** 을 원본으로 되돌리고, 목록에 원본 값을 한 번 더 보내
+ *    (안드로이드 11+ 는 값 대신 재스캔 신호로 받는다) **정말 그 날짜로 남았는지 되읽어 확인**한다.
+ *    아니면 다시 새기고 스캔을 걸어 몇 번 더 시도한다.
  */
 class MediaDates(private val ctx: Context) {
 
@@ -45,6 +46,21 @@ class MediaDates(private val ctx: Context) {
         /** 저장본에 새길 날짜(촬영일 → 원본 수정일 → 파일 시각 → 화면이 넘긴 값). */
         val anchorMs: Long
     )
+
+    /**
+     * 저장한 사진의 날짜가 어디까지 남았는지.
+     *
+     * @param storeOk 사진 목록(MediaStore)이 원본 날짜로 알고 있다 — 갤러리 정렬이 바로 맞다.
+     * @param fileOk 저장한 **파일 자체**에 원본 날짜가 박혀 있다 — 목록이 다시 읽으면 바로 맞는다.
+     */
+    data class Stamp(val storeOk: Boolean, val fileOk: Boolean) {
+        /** 둘 중 하나라도 맞으면 날짜를 지킨 것이다(파일이 진짜이므로 다른 앱도 같은 날짜로 본다). */
+        val kept: Boolean get() = storeOk || fileOk
+
+        companion object {
+            val KEPT = Stamp(storeOk = true, fileOk = true)
+        }
+    }
 
     /** 원본 사진의 EXIF·MediaStore·파일 시각을 읽는다. 저장하기 **전에** 불러야 한다. */
     fun read(u: Uri, name: String?, relPath: String?, fallbackTaken: Long): Origin {
@@ -106,66 +122,42 @@ class MediaDates(private val ctx: Context) {
         val fileMs = if (path != null && File(path).exists()) SavedFileDates.modifiedOf(path) else 0L
         if (fileMs == 0L) path = null
 
-        var original: String? = null
-        var digitized: String? = null
-        var dateTime: String? = null
-        try {
-            ctx.contentResolver.openInputStream(u)?.use { input ->
-                val exif = ExifInterface(input)
-                original = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                digitized = exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
-                dateTime = exif.getAttribute(ExifInterface.TAG_DATETIME)
-            }
-        } catch (e: Exception) {
-            // EXIF 가 없는 사진(PNG·스크린샷 등)도 있다.
-        }
-
-        val shot = EditDate.shotAt(taken, original, digitized, dateTime, fallbackTaken)
+        val exif = readExif(u)
+        val shot = EditDate.shotAt(taken, exif[0], exif[1], exif[2], fallbackTaken)
         val anchor = EditDate.anchor(shot, modified, fallbackTaken, fileMs)
         return Origin(shotMs = shot, modifiedMs = modified, fileMs = fileMs, path = path, anchorMs = anchor)
     }
 
     /**
-     * 파일에 원본 날짜를 새긴다 — EXIF 촬영일 + 파일 수정 시각.
-     * MediaStore 값은 건드리지 않는다([stamp] 가 이어서 처리한다).
-     */
-    fun writeFileDates(u: Uri, anchorMs: Long, path: String?) {
-        if (anchorMs <= 0) return
-        writeExif(u, anchorMs)
-        if (path != null) SavedFileDates.setModified(path, anchorMs)
-    }
-
-    /** 사진 파일에 EXIF 촬영일만 새긴다(사본의 '발행 전'처럼 경로를 아직 모를 때). */
-    fun writeExifDate(u: Uri, anchorMs: Long) {
-        if (anchorMs <= 0) return
-        writeExif(u, anchorMs)
-    }
-
-    /**
      * 저장한 사진이 원본 날짜를 지키게 만들고, 지켰는지 확인한다.
      *
-     * @param writeExif 첫 시도에서 EXIF 촬영일도 새길지. 사본은 발행 전에 이미 새겼으므로 false.
-     *        (파일 수정 시각은 사본 발행 뒤에만 되돌릴 수 있어 늘 새긴다.)
-     * @return 원본 날짜가 실제로 남았으면 true. 지킬 날짜가 없어도 true.
+     * @param writeExif 첫 시도에서 사진 목록의 FD 로 EXIF 도 새길지. v2.2.5 부터는 저장 전에
+     *        파일 바이트에 이미 새겨 두므로 기본값은 false — FD 쓰기가 실패하는 기기에서 파일을
+     *        건드리지 않는다(바이트에 이미 들어 있으므로 소용도 없다).
+     * @return 목록·파일 각각의 결과. 지킬 날짜가 없으면 [Stamp.KEPT].
      */
-    fun stamp(u: Uri, anchorMs: Long, path: String?, writeExif: Boolean = true, attempts: Int = 3): Boolean {
-        if (anchorMs <= 0) return true
+    fun stamp(
+        u: Uri,
+        anchorMs: Long,
+        path: String?,
+        writeExif: Boolean = false,
+        attempts: Int = 3
+    ): Stamp {
+        if (anchorMs <= 0) return Stamp.KEPT
+        var last = Stamp(storeOk = false, fileOk = false)
         for (i in 0 until attempts) {
             if (i > 0) {
                 // 앞선 시도가 반영되지 않았다 — 그 사이 스캔이 덮어썼을 수 있으니 다시 새기고 스캔을 건다.
                 rescan(path)
-                try {
-                    Thread.sleep(90)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                }
+                sleep(120)
             }
-            if (writeExif || i > 0) writeExif(u, anchorMs)
+            if (writeExif || (i > 0 && !last.fileOk)) writeExif(u, anchorMs)
             if (path != null) SavedFileDates.setModified(path, anchorMs)
             nudge(u, anchorMs)
-            if (kept(u, anchorMs)) return true
+            last = awaited(u, anchorMs)
+            if (last.kept) return last
         }
-        return false
+        return last
     }
 
     /** 이 사진의 지금 파일 경로. 알 수 없으면 null. */
@@ -231,9 +223,60 @@ class MediaDates(private val ctx: Context) {
         return if (taken > 0) taken else modified
     }
 
-    /** 원본 날짜가 남았는가. */
-    fun kept(u: Uri, anchorMs: Long): Boolean = EditDate.keeps(anchorMs, knownDate(u))
+    /** 사진 **파일 자체**에 박힌 촬영일(ms). EXIF 가 없는 형식이면 0. */
+    fun fileDate(u: Uri): Long {
+        val exif = readExif(u)
+        return EditDate.shotAt(0L, exif[0], exif[1], exif[2])
+    }
 
+    /** 사진 목록이 원본 날짜로 알고 있는가. */
+    fun storeKept(u: Uri, anchorMs: Long): Boolean = EditDate.keeps(anchorMs, knownDate(u))
+
+    /** 파일 자체에 원본 날짜가 박혀 있는가. */
+    fun fileKept(u: Uri, anchorMs: Long): Boolean = EditDate.keeps(anchorMs, fileDate(u))
+
+    /** 목록이든 파일이든 원본 날짜가 남았는가. */
+    fun kept(u: Uri, anchorMs: Long): Boolean =
+        anchorMs <= 0 || storeKept(u, anchorMs) || fileKept(u, anchorMs)
+
+    /**
+     * 목록·파일을 한 번 읽어 지금 상태를 본다. 목록이 파일을 다시 읽는 데 잠깐 걸리므로
+     * 아직이면 조금 기다렸다가 몇 번 더 본다(0.5초 안).
+     */
+    private fun awaited(u: Uri, anchorMs: Long, tries: Int = 5): Stamp {
+        var state = read(u, anchorMs)
+        if (state.kept) return state
+        for (i in 0 until tries) {
+            sleep(100)
+            state = read(u, anchorMs)
+            if (state.kept) return state
+        }
+        return state
+    }
+
+    private fun read(u: Uri, anchorMs: Long): Stamp {
+        // 목록이 이미 맞으면 파일까지 다시 읽지 않는다(큰 사진의 EXIF 를 여러 번 읽지 않게).
+        if (EditDate.keeps(anchorMs, knownDate(u))) return Stamp(storeOk = true, fileOk = true)
+        return Stamp(storeOk = false, fileOk = EditDate.keeps(anchorMs, fileDate(u)))
+    }
+
+    private fun readExif(u: Uri): Array<String?> =
+        try {
+            ctx.contentResolver.openInputStream(u)?.use { input ->
+                val exif = ExifInterface(input)
+                arrayOf(
+                    exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL),
+                    exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED),
+                    exif.getAttribute(ExifInterface.TAG_DATETIME)
+                )
+            } ?: arrayOfNulls(3)
+        } catch (e: Exception) {
+            arrayOfNulls(3)
+        } catch (e: OutOfMemoryError) {
+            arrayOfNulls(3)
+        }
+
+    /** 사진 목록의 FD 로 EXIF 를 새기는 마지막 수단(바이트에 못 새겼을 때만). */
     private fun writeExif(u: Uri, anchorMs: Long) {
         val text = EditDate.formatExif(anchorMs) ?: return
         try {
@@ -245,7 +288,7 @@ class MediaDates(private val ctx: Context) {
                 exif.saveAttributes()
             }
         } catch (e: Exception) {
-            // EXIF 를 쓸 수 없는 형식·기기면 파일 수정 시각과 MediaStore 값으로 지킨다.
+            // EXIF 를 쓸 수 없는 형식·기기면 파일 수정 시각과 목록 값으로 지킨다.
         } catch (e: OutOfMemoryError) {
             // 아주 큰 사진에서 EXIF 저장이 메모리를 못 잡으면 건너뛴다.
         }
@@ -267,13 +310,21 @@ class MediaDates(private val ctx: Context) {
         }
     }
 
-    /** 파일을 다시 스캔하게 한다(안드로이드 11+ 에서 값 갱신이 무시될 때의 마지막 수단). */
+    /** 파일을 다시 스캔하게 한다(안드로이드 11+ 에서 값 갱신이 무시될 때의 확실한 수단). */
     private fun rescan(path: String?) {
         if (path == null) return
         try {
             MediaScannerConnection.scanFile(ctx, arrayOf(path), null, null)
         } catch (e: Exception) {
             // 스캔을 요청할 수 없는 기기·경로면 넘어간다.
+        }
+    }
+
+    private fun sleep(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
     }
 }

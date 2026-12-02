@@ -4,8 +4,6 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.media.ExifInterface
 import android.net.Uri
@@ -16,7 +14,6 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -25,6 +22,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.viewpager2.widget.ViewPager2
 import com.kimdongyun.jimigallery.core.ExifText
 import com.kimdongyun.jimigallery.core.PhotoInfo
 import com.kimdongyun.jimigallery.core.TextUtil
@@ -35,12 +33,14 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 사진·동영상 전체화면 보기 v2.0.0.
+ * 사진·동영상 전체화면 보기 v2.2.5.
  *
- * - 좌우로 밀어 이전/다음(사진은 두 손가락 핀치 줌·두 번 탭 확대).
+ * - 좌우로 밀어 이전/다음 — 사진마다 자기 페이지를 가진 `ViewPager2` 라 손가락에 붙어 부드럽게 넘어간다.
+ *   (v2.2.4 까지는 한 화면에 비트맵을 갈아 끼워 넘길 때마다 깜빡였다.)
+ * - 사진은 두 손가락 핀치 줌·두 번 탭 확대. 확대한 상태에서는 옆으로 밀어도 페이지가 넘어가지 않는다.
  * - 아래로 밀어 닫기, 위로 밀어 정보(EXIF) 보기.
  * - 동영상은 내장 플레이어로 재생(재생/일시정지·시크바·음소거·시간).
- * - 아래 떠 있는 버튼: 즐겨찾기 · 공유 · 휴지통 · 폴더 이동/이름 변경 · 정보.
+ * - 아래 떠 있는 버튼: 즐겨찾기 · 편집 · 정보 · 공유 · 휴지통.
  */
 class PhotoActivity : ComponentActivity() {
 
@@ -83,7 +83,9 @@ class PhotoActivity : ComponentActivity() {
 
     private lateinit var root: FrameLayout
     private lateinit var pagerBox: FrameLayout
-    private lateinit var zoom: ZoomImageView
+    private lateinit var pager: ViewPager2
+    private lateinit var pageAdapter: PhotoPagerAdapter
+    private val images = PhotoPageImages()
     private lateinit var video: VideoPlayerView
     private lateinit var topBar: View
     private lateinit var bottomBar: View
@@ -109,6 +111,9 @@ class PhotoActivity : ComponentActivity() {
             slideshowHandler.postDelayed(this, slideshowMs)
         }
     }
+
+    /** 우리가(프로그램이) 페이지를 옮기는 중인가 — 그때의 페이지 선택 알림은 무시한다. */
+    private var movingProgrammatically = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -163,57 +168,58 @@ class PhotoActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        zoom = ZoomImageView(this).apply {
+
+        pageAdapter = PhotoPagerAdapter(this, images).apply {
+            onTap = { position ->
+                if (position == index) {
+                    if (slideshowRunning) stopSlideshow() else setChrome(!chromeVisible)
+                }
+            }
+            onSwipe = { position, dx, dy -> handlePageSwipe(position, dx, dy) }
+            onDismissDrag = { position, progress -> if (position == index) fadeForDismiss(progress) }
+            onDismissEnd = { position, close ->
+                if (position == index) {
+                    if (close > 0.5f) dismissAnimated() else restoreAfterDismiss()
+                }
+            }
+            onZoomChanged = { position, scale ->
+                // 확대한 사진에서는 옆으로 밀어도 페이지가 넘어가지 않게 잠근다.
+                if (position == index) pager.isUserInputEnabled = scale <= ZoomImageView.ZOOMED
+            }
+            onImageFailed = { position ->
+                if (position == index) toast("사진을 열 수 없습니다")
+            }
+        }
+
+        pager = ViewPager2(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
-            onTap = {
-                if (slideshowRunning) stopSlideshow() else setChrome(!chromeVisible)
-            }
-            onSwipe = { dx, dy, _, _ ->
-                when {
-                    Math.abs(dy) > Math.abs(dx) && dy < -60f * resources.displayMetrics.density -> {
-                        showInfo()
-                        true
-                    }
-                    dx < 0 -> {
-                        if (index < list.size - 1) {
-                            goTo(index + 1)
-                            true
-                        } else {
-                            toast("마지막 사진입니다")
-                            false
-                        }
-                    }
-                    dx > 0 -> {
-                        if (index > 0) {
-                            goTo(index - 1)
-                            true
-                        } else {
-                            toast("첫 사진입니다")
-                            false
-                        }
-                    }
-                    else -> false
+            orientation = ViewPager2.ORIENTATION_HORIZONTAL
+            adapter = pageAdapter
+            // 앞뒤 한 장을 미리 만들어 두어 민 쪽 사진이 곧바로 따라온다.
+            offscreenPageLimit = 1
+            registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                override fun onPageSelected(position: Int) {
+                    if (movingProgrammatically) return
+                    if (position == index) return
+                    // 사용자가 손가락으로 넘겼다 — 동영상은 멈추고 새 사진을 보여 준다.
+                    stopVideo()
+                    index = position
+                    rotateDegrees = 0
+                    bindCurrent(keepChrome = false)
                 }
-            }
-            onDismissDrag = { progress ->
-                root.setBackgroundColor(Color.argb((255 * (1f - progress.coerceIn(0f, 1f) * 0.9f)).toInt(), 0, 0, 0))
-                topBar.alpha = 1f - progress.coerceIn(0f, 1f)
-                bottomBar.alpha = 1f - progress.coerceIn(0f, 1f)
-            }
-            onDismissEnd = { close ->
-                if (close > 0.5f) dismissAnimated()
-                else {
-                    zoom.translationY = 0f
-                    zoom.animate().translationY(0f).setDuration(120L).start()
-                    root.setBackgroundColor(Color.BLACK)
-                    topBar.alpha = if (chromeVisible) 1f else 0f
-                    bottomBar.alpha = if (chromeVisible) 1f else 0f
+
+                override fun onPageScrollStateChanged(state: Int) {
+                    // 미는 동안 확대 상태로 들어가면 잠그고, 멈추면 풀어 준다.
+                    if (state == ViewPager2.SCROLL_STATE_IDLE) {
+                        val zoom = pageAdapter.zoomAt(index)
+                        pager.isUserInputEnabled = zoom == null || !zoom.isZoomed()
+                    }
                 }
-            }
+            })
         }
-        pagerBox.addView(zoom)
+        pagerBox.addView(pager)
 
         video = VideoPlayerView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -221,11 +227,7 @@ class PhotoActivity : ComponentActivity() {
             )
             visibility = View.GONE
             onSwipe = { dir ->
-                if (dir < 0f) {
-                    if (index < list.size - 1) goTo(index + 1) else toast("마지막 사진입니다")
-                } else {
-                    if (index > 0) goTo(index - 1) else toast("첫 사진입니다")
-                }
+                if (dir < 0f) goTo(index + 1) else goTo(index - 1)
             }
         }
         pagerBox.addView(video)
@@ -353,7 +355,7 @@ class PhotoActivity : ComponentActivity() {
 
     private fun toggleFill() {
         fillMode = !fillMode
-        zoom.fillMode = fillMode
+        pageAdapter.setFillMode(fillMode)
         toast(if (fillMode) "화면에 꽉 채웁니다" else "사진 전체가 보이게 맞춥니다")
     }
 
@@ -387,7 +389,10 @@ class PhotoActivity : ComponentActivity() {
 
     private fun rotateView() {
         rotateDegrees = (rotateDegrees + 90) % 360
-        applyViewer(keepChrome = true)
+        pageAdapter.rotatePosition = index
+        pageAdapter.rotateDegrees = rotateDegrees
+        pageAdapter.notifyItemChanged(index)
+        bindCurrent(keepChrome = true)
         toast("화면에서 ${rotateDegrees}° 돌려 봅니다")
     }
 
@@ -425,7 +430,36 @@ class PhotoActivity : ComponentActivity() {
     }
 
     // ---------------------------------------------------------------- 표시
+    /**
+     * 목록·자리를 화면에 반영한다. 편집·삭제처럼 목록이 바뀐 뒤에 부른다.
+     * (테스트도 이 이름으로 부른다.)
+     */
     private fun applyViewer(keepChrome: Boolean = false) {
+        syncPager()
+        bindCurrent(keepChrome)
+    }
+
+    /** 목록이 바뀌었으면 페이저에 갈아 끼우고 지금 자리로 옮긴다. */
+    private fun syncPager() {
+        if (list.isEmpty()) return
+        if (index !in list.indices) index = 0
+        val sameItems = pageAdapter.ids() == list.map { it.id }
+        if (!sameItems) {
+            movingProgrammatically = true
+            pageAdapter.submit(list)
+            pager.setCurrentItem(index, false)
+            movingProgrammatically = false
+        } else if (pager.currentItem != index) {
+            movingProgrammatically = true
+            pager.setCurrentItem(index, false)
+            movingProgrammatically = false
+        }
+        pageAdapter.rotatePosition = index
+        pageAdapter.rotateDegrees = rotateDegrees
+    }
+
+    /** 지금 사진의 이름·장수·즐겨찾기와 동영상 재생을 화면에 반영한다. */
+    private fun bindCurrent(keepChrome: Boolean = false) {
         val p = list.getOrNull(index) ?: return
         titleText.text = p.name
         counterText.text = buildString {
@@ -438,41 +472,45 @@ class PhotoActivity : ComponentActivity() {
         updateHeart(p)
 
         if (p.isVideo) {
-            zoom.visibility = View.GONE
-            zoom.setBitmap(null)
             video.visibility = View.VISIBLE
             video.open(Uri.parse(p.uriString), p.mime)
         } else {
-            video.pause()
-            video.release()
-            video.visibility = View.GONE
-            zoom.visibility = View.VISIBLE
-            val w = resources.displayMetrics.widthPixels
-            val h = resources.displayMetrics.heightPixels
-            val degrees = rotateDegrees
-            Thread {
-                val base = loadBitmap(p, w, h)
-                val bmp = if (base != null && degrees != 0) rotateBitmap(base, degrees) else base
-                runOnUiThread {
-                    zoom.setBitmap(bmp)
-                    if (bmp == null) toast("사진을 열 수 없습니다")
-                }
-            }.start()
+            stopVideo()
+            val zoom = pageAdapter.zoomAt(index)
+            pager.isUserInputEnabled = zoom == null || !zoom.isZoomed()
         }
         if (!keepChrome) setChrome(true)
     }
 
-    /** 보기용으로만 돌린다(파일은 그대로 — 저장하려면 편집에서). */
-    private fun rotateBitmap(src: Bitmap, degrees: Int): Bitmap {
-        return try {
-            val m = android.graphics.Matrix()
-            m.postRotate(degrees.toFloat())
-            Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
-        } catch (e: Exception) {
-            src
-        } catch (e: OutOfMemoryError) {
-            src
+    private fun stopVideo() {
+        video.pause()
+        video.release()
+        video.visibility = View.GONE
+    }
+
+    /** 페이지 위에서 손가락을 뗐을 때 — 위로 밀면 정보, 그 밖의 가로 이동은 Pager 가 맡는다. */
+    private fun handlePageSwipe(position: Int, dx: Float, dy: Float): Boolean {
+        if (position != index) return false
+        if (Math.abs(dy) > Math.abs(dx) && dy < -60f * resources.displayMetrics.density) {
+            showInfo()
+            return true
         }
+        return false
+    }
+
+    /** 아래로 밀어 닫는 동안 배경·버튼을 흐리게. */
+    private fun fadeForDismiss(progress: Float) {
+        val p = progress.coerceIn(0f, 1f)
+        root.setBackgroundColor(Color.argb((255 * (1f - p * 0.9f)).toInt(), 0, 0, 0))
+        topBar.alpha = 1f - p
+        bottomBar.alpha = 1f - p
+    }
+
+    /** 닫지 않고 손을 뗐다 — 제자리로. */
+    private fun restoreAfterDismiss() {
+        root.setBackgroundColor(Color.BLACK)
+        topBar.animate().alpha(if (chromeVisible) 1f else 0f).setDuration(120L).start()
+        bottomBar.animate().alpha(if (chromeVisible) 1f else 0f).setDuration(120L).start()
     }
 
     private fun updateHeart(p: PhotoInfo) {
@@ -482,22 +520,22 @@ class PhotoActivity : ComponentActivity() {
         heart.contentDescription = if (on) "즐겨찾기 해제" else "즐겨찾기"
     }
 
-    /** 이동 애니메이션과 함께 이전/다음으로. */
+    /** 이전/다음으로 — Pager 가 옆 사진을 붙여 밀어 준다. */
     private fun goTo(newIndex: Int) {
-        if (newIndex !in list.indices) return
-        val w = pagerBox.width.toFloat().coerceAtLeast(1f)
-        val dir = if (newIndex > index) 1 else -1
-        pagerBox.animate().translationX(-dir * w).alpha(0.2f).setDuration(150L).withEndAction {
-            video.release()
-            video.visibility = View.GONE
-            index = newIndex
-            rotateDegrees = 0
-            zoom.setBitmap(null)
-            pagerBox.translationX = dir * w * 0.28f
-            pagerBox.alpha = 0f
-            applyViewer()
-            pagerBox.animate().translationX(0f).alpha(1f).setDuration(180L).start()
-        }.start()
+        if (newIndex !in list.indices) {
+            toast(if (newIndex < 0) "첫 사진입니다" else "마지막 사진입니다")
+            return
+        }
+        if (newIndex == index) return
+        stopVideo()
+        index = newIndex
+        rotateDegrees = 0
+        movingProgrammatically = true
+        pager.setCurrentItem(newIndex, true)
+        movingProgrammatically = false
+        pageAdapter.rotatePosition = index
+        pageAdapter.rotateDegrees = 0
+        bindCurrent(keepChrome = false)
     }
 
     private fun dismissAnimated() {
@@ -505,24 +543,6 @@ class PhotoActivity : ComponentActivity() {
             finishWithResult()
         }.start()
         root.animate().alpha(0f).setDuration(200L).start()
-    }
-
-    private fun loadBitmap(p: PhotoInfo, targetW: Int, targetH: Int): Bitmap? {
-        return try {
-            val uri = Uri.parse(p.uriString)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            var sample = 1
-            val longSide = maxOf(bounds.outWidth, bounds.outHeight)
-            val target = maxOf(targetW, targetH) * 2
-            while (longSide > 0 && longSide / (sample * 2) >= target) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-        } catch (e: Exception) {
-            null
-        } catch (e: OutOfMemoryError) {
-            null
-        }
     }
 
     // ---------------------------------------------------------------- 편집
@@ -933,7 +953,7 @@ class PhotoActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- 마무리
     private fun finishWithResult() {
-        video.release()
+        if (::video.isInitialized) video.release()
         // v2.2.3 — 마지막으로 보던 사진을 결과에 실어 보낸다(좌우로 넘겨 봤으면 그 자리로 돌아가게).
         val lastId = list.getOrNull(index)?.id ?: -1L
         setResult(
@@ -953,6 +973,8 @@ class PhotoActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (::video.isInitialized) video.release()
+        if (::pageAdapter.isInitialized) pageAdapter.close()
+        images.clear()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
