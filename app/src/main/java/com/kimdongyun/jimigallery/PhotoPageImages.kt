@@ -16,8 +16,13 @@ import com.kimdongyun.jimigallery.core.PhotoInfo
 class PhotoPageImages {
 
     private val cache = object : LinkedHashMap<String, Bitmap>(CACHE_PAGES, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean =
-            size > CACHE_PAGES
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean {
+            if (size > CACHE_PAGES) return true
+            var bytes = 0L
+            for (b in values) bytes += b.byteCount
+            // 낮은 기기(갤럭시 A16)에서 세 장을 함께 들고도 메모리가 남도록 상한을 둔다.
+            return bytes > MAX_BYTES && size > 2
+        }
     }
 
     /** 이미 디코딩해 둔 사진(없으면 null). */
@@ -49,8 +54,10 @@ class PhotoPageImages {
             ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             var sample = 1
             val longSide = maxOf(bounds.outWidth, bounds.outHeight)
-            val target = maxOf(widthPx, heightPx) * 2
-            while (longSide > 0 && longSide / (sample * 2) >= target) sample *= 2
+            // 화면 크기만큼만 디코딩한다. 원본 그대로(1200만 화소면 약 48MB)를 세 장 들고 있으면
+            // 낮은 기기에서 메모리가 버티지 못한다. 화면에 그리는 크기와 같으면 눈으로도 같다.
+            val target = maxOf(widthPx, heightPx)
+            while (longSide > 0 && longSide / sample > target && sample < 8) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             val base = ctx.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, opts)
@@ -79,5 +86,8 @@ class PhotoPageImages {
     companion object {
         /** 한 번에 들고 있는 비트맵 수(지금 사진 + 앞뒤). */
         const val CACHE_PAGES = 4
+
+        /** 캐시가 쓸 수 있는 메모리 상한(비트맵 몇 장). */
+        const val MAX_BYTES = 64L * 1024L * 1024L
     }
 }
