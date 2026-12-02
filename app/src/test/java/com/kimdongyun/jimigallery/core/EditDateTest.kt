@@ -1,7 +1,9 @@
 package com.kimdongyun.jimigallery.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
 
@@ -95,5 +97,82 @@ class EditDateTest {
         val withoutDate = EditDate.storeValues(0, original, now)
         assertNull(withoutDate["taken"])
         assertEquals(original / 1000L, withoutDate["modified"])
+    }
+
+    // ── v2.2.4 — 촬영일이 없던 사진도 원본 수정일을 승계해 지킨다 ──
+
+    @Test
+    fun `지킬 날짜는 촬영일이 가장 먼저`() {
+        val shot = ms(2019, 4, 7, 15, 32, 8)
+        val modified = ms(2021, 8, 2, 10, 0, 0)
+        val fallback = ms(2022, 1, 1, 0, 0, 0)
+        val fileMs = ms(2023, 1, 1, 0, 0, 0)
+        assertEquals(
+            "촬영일이 있으면 다른 값과 무관하게 촬영일",
+            shot,
+            EditDate.anchor(shot, modified, fallback, fileMs)
+        )
+    }
+
+    @Test
+    fun `촬영일이 없으면 원본 수정일을 촬영일로 승계한다`() {
+        // 카톡 사진·옛 스캔처럼 DATE_TAKEN·EXIF 가 없던 사진. 목록에 보이던 날짜는 수정일이다.
+        val modified = ms(2016, 11, 15, 9, 5, 0)
+        val fallback = ms(2022, 1, 1, 0, 0, 0)
+        val fileMs = ms(2023, 1, 1, 0, 0, 0)
+        assertEquals(modified, EditDate.anchor(0, modified, fallback, fileMs))
+    }
+
+    @Test
+    fun `수정일도 없으면 넘겨받은 날짜, 그것도 없으면 파일 시각`() {
+        val fallback = ms(2022, 1, 1, 0, 0, 0)
+        val fileMs = ms(2023, 1, 1, 0, 0, 0)
+        assertEquals(fallback, EditDate.anchor(0, 0, fallback, fileMs))
+        assertEquals(fileMs, EditDate.anchor(0, 0, 0, fileMs))
+    }
+
+    @Test
+    fun `날짜를 하나도 모르면 지킬 날짜는 0`() {
+        assertEquals(0L, EditDate.anchor(0, 0))
+        assertEquals(0L, EditDate.anchor(0, 0, 0, 0))
+    }
+
+    @Test
+    fun `목록이 같은 날짜를 돌려주면 지켰다`() {
+        val anchor = ms(2016, 11, 15, 9, 5, 0)
+        assertTrue("같은 값이면 지켰다", EditDate.keeps(anchor, anchor))
+        assertTrue("2초까지는 지켰다", EditDate.keeps(anchor, anchor + EditDate.KEEP_TOLERANCE_MS))
+        assertTrue("반대로 어긋나도 2초까지", EditDate.keeps(anchor, anchor - EditDate.KEEP_TOLERANCE_MS))
+    }
+
+    @Test
+    fun `목록이 다른 날짜를 돌려주면 지키지 못했다`() {
+        val anchor = ms(2016, 11, 15, 9, 5, 0)
+        // 오늘로 올라간 경우(몇 달 차이).
+        assertFalse("오늘로 바뀌면 못 지켰다", EditDate.keeps(anchor, ms(2026, 12, 2, 8, 15, 0)))
+        assertFalse("0(비었음)도 못 지켰다", EditDate.keeps(anchor, 0L))
+        assertFalse("2초를 넘으면 못 지켰다", EditDate.keeps(anchor, anchor + EditDate.KEEP_TOLERANCE_MS + 1))
+    }
+
+    @Test
+    fun `지킬 날짜가 없으면 확인할 것도 없다`() {
+        assertTrue(EditDate.keeps(0L, 0L))
+        assertTrue(EditDate.keeps(0L, ms(2026, 12, 2, 8, 15, 0)))
+    }
+
+    @Test
+    fun `짧은 날짜는 년-월-일로 보여 준다`() {
+        assertEquals("2016.11.15", EditDate.shortLabel(ms(2016, 11, 15, 9, 5, 0)))
+        assertEquals("2026.12.02", EditDate.shortLabel(ms(2026, 12, 2, 0, 0, 0)))
+        assertEquals("날짜가 없으면 빈 문자열", "", EditDate.shortLabel(0L))
+        assertEquals("", EditDate.shortLabel(-1L))
+    }
+
+    @Test
+    fun `승계한 날짜를 EXIF 로 써도 같은 날짜로 읽힌다`() {
+        val anchor = ms(2016, 11, 15, 9, 5, 0)
+        val text = EditDate.formatExif(anchor)
+        assertEquals("2016:11:15 09:05:00", text)
+        assertEquals(anchor, EditDate.parseExif(text))
     }
 }
