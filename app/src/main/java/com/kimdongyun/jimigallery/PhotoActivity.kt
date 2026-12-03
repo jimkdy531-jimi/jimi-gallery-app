@@ -27,6 +27,7 @@ import com.kimdongyun.jimigallery.core.ExifText
 import com.kimdongyun.jimigallery.core.PhotoInfo
 import com.kimdongyun.jimigallery.core.TextUtil
 import com.kimdongyun.jimigallery.core.TrashLog
+import com.kimdongyun.jimigallery.core.ViewerOrder
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,6 +73,23 @@ class PhotoActivity : ComponentActivity() {
             i.putExtra(EXTRA_IDS, ids)
             i.putExtra(EXTRA_SLIDESHOW_MS, intervalMs)
             activity.startActivityForResult(i, requestCode)
+        }
+
+        /**
+         * v2.2.6 — 화면에서 넘겨받은 순서 그대로 뷰어 목록을 만든다.
+         * 목록(갤러리)에 없는 사진(휴지통 화면에서 연 사진)은 [extra] 에서 찾는다.
+         * 테스트도 이 함수를 부른다.
+         */
+        internal fun arrangeViewer(
+            all: List<PhotoInfo>,
+            ids: List<Long>,
+            extra: List<PhotoInfo> = emptyList()
+        ): List<PhotoInfo> {
+            if (ids.isEmpty()) return all
+            val byId = HashMap<Long, PhotoInfo>(all.size + extra.size)
+            for (p in all) byId[p.id] = p
+            for (p in extra) if (!byId.containsKey(p.id)) byId[p.id] = p
+            return ViewerOrder.arrange(ids, byId)
         }
     }
 
@@ -122,7 +140,7 @@ class PhotoActivity : ComponentActivity() {
         window.setBackgroundDrawableResource(android.R.color.black)
         val targetId = intent.getLongExtra(EXTRA_ID, -1L)
         slideshowMs = intent.getLongExtra(EXTRA_SLIDESHOW_MS, 0L)
-        val ids = intent.getLongArrayExtra(EXTRA_IDS)?.toSet() ?: emptySet()
+        val ids = intent.getLongArrayExtra(EXTRA_IDS)?.toList() ?: emptyList()
 
         setContentView(buildUi())
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -134,21 +152,19 @@ class PhotoActivity : ComponentActivity() {
             val picked = if (ids.isEmpty()) {
                 all
             } else {
-                val found = all.filter { ids.contains(it.id) }.toMutableList()
+                // v2.2.6 — 화면에서 넘겨준 순서가 곧 뷰어의 순서다.
+                // (v2.2.5 까지는 시간순으로 다시 늘어놓아, 이름순·크기순·날짜 묶음 화면에서
+                //  연 사진이 아니라 다른 사진이 나왔다 — 사용자 제보 1)
                 // v2.2.2 — 휴지통 화면에서 연 사진은 갤러리 목록에 없다. 공용 휴지통에서 이어 읽는다.
-                if (found.size < ids.size && SystemTrash.canUse()) {
-                    val have = found.mapTo(HashSet()) { it.id }
-                    val missing = ids.filterNot { have.contains(it) }.toSet()
-                    if (missing.isNotEmpty()) {
-                        found += runCatching { repo.loadTrashed() }.getOrDefault(emptyList())
-                            .filter { it.id in missing }
-                    }
-                }
-                found
+                val have = all.mapTo(HashSet()) { it.id }
+                val extra = if (ids.any { it !in have } && SystemTrash.canUse()) {
+                    runCatching { repo.loadTrashed() }.getOrDefault(emptyList())
+                } else emptyList()
+                arrangeViewer(all, ids, extra)
             }
             runOnUiThread {
                 list = picked
-                index = picked.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
+                index = ViewerOrder.indexOf(picked, targetId).coerceAtLeast(0)
                 if (picked.isEmpty()) {
                     titleText.text = "사진을 찾지 못했습니다"
                 } else {

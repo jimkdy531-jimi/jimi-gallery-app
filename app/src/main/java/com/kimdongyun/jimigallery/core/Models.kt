@@ -23,10 +23,29 @@ data class PhotoInfo(
     /** v2.2.2: 지금 폰 공용 휴지통(`IS_TRASHED = 1`)에 있는 항목인가. */
     val trashed: Boolean = false,
     /** 폰이 자동으로 지울 시각(ms, `DATE_EXPIRES`). 휴지통 항목이 아니면 0. */
-    val expiresAt: Long = 0
+    val expiresAt: Long = 0,
+    /**
+     * v2.2.6 — 앱이 직접 기억하는 날짜(ms). 편집해 저장한 사진은 기기(MediaStore)가
+     * 촬영일·수정일을 다시 계산하며 '오늘'로 바꿔 버릴 수 있어, 앱이 저장 직후 원래
+     * 날짜를 적어 두고 그 값을 목록의 기준으로 쓴다. 0 이면 기억한 값이 없다.
+     */
+    val timeOverride: Long = 0,
+    /** v2.2.6 — 그 사진 줄의 `DATE_ADDED`(초). 앱이 기억한 날짜를 쓸지 가리는 표다. */
+    val dateAddedSec: Long = 0
 ) {
-    /** 촬영일이 없으면 수정일을 쓴다. */
-    val time: Long get() = if (takenAt > 0) takenAt else modifiedAt
+    /**
+     * 목록에 보이는 날짜 — 앱이 기억한 날짜([timeOverride]) → 촬영일 → 수정일.
+     * 이 값 하나로 정렬·날짜 묶음·정보 창이 모두 움직인다.
+     */
+    val time: Long
+        get() = when {
+            timeOverride > 0 -> timeOverride
+            takenAt > 0 -> takenAt
+            else -> modifiedAt
+        }
+
+    /** 앱이 날짜를 직접 기억하고 있는 사진인가(편집해 저장한 사진). */
+    val hasFixedDate: Boolean get() = timeOverride > 0
 
     val isVideo: Boolean get() = kind == MediaKind.VIDEO
 

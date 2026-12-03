@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -101,6 +102,9 @@ class MainActivity : ComponentActivity() {
         private const val REQ_TRASH_RESTORE = 109
         private const val TRASH_MODE_TRASH = 0
         private const val TRASH_MODE_RESTORE = 1
+
+        /** v2.2.6 — 폰에서 사진이 바뀌어도 이만큼 기다렸다(디바운스) 한 번만 목록을 다시 읽는다. */
+        internal const val MEDIA_REFRESH_DELAY_MS = 1000L
     }
 
     private lateinit var prefs: AppPrefs
@@ -238,6 +242,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---------------------------------------------------------------- v2.2.6 사진 목록 스스로 새로 고침
+    /**
+     * 폰에서 사진이 늘거나 바뀌면(카메라·스크린샷·다른 앱 편집) 목록을 스스로 다시 읽는다.
+     * v2.2.5 까지는 사진 목록을 지켜보는 감시자가 없어, 앱을 켜 둔 채 찍은 사진이
+     * 앱을 껐다 켜야 보였다(사용자 제보 3).
+     */
+    private var mediaObserver: ContentObserver? = null
+    /** 감시자가 불렀지만 아직 목록에 반영하지 못한 변화가 있다. */
+    private var mediaChangePending = false
+    /** 이미 디바운스 예약이 걸려 있다(변화가 여러 번 와도 한 번만 읽는다). */
+    private var mediaRefreshQueued = false
+    /** 지금 목록을 읽는 중 — 끝나기 전에 또 읽지 않는다. */
+    private var refreshInFlight = false
+    /** 화면이 앞에 떠 있는가(onStart~onStop). */
+    private var activityStarted = false
+
+    private val mediaRefreshRunnable = Runnable {
+        mediaRefreshQueued = false
+        onMediaChangedOutside()
+    }
+
     // ---------------------------------------------------------------- lifecycle
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -314,9 +339,83 @@ class MainActivity : ComponentActivity() {
         selectTab(intent?.getIntExtra(EXTRA_START_TAB, TAB_PHOTOS) ?: TAB_PHOTOS)
         if (hasPhotoPermission()) {
             refreshPhotos()
+            startWatchingMedia()
         } else {
             requestPermissions(requiredPermissions(), REQ_PERM)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        activityStarted = true
+        startWatchingMedia()
+        // 꺼져 있는 동안 바뀐 것이 있으면(찍은 사진·다른 앱 편집) 한 번 읽는다.
+        if (mediaChangePending && !refreshInFlight) queueMediaRefresh()
+    }
+
+    override fun onStop() {
+        activityStarted = false
+        super.onStop()
+    }
+
+    /** 폰의 사진·동영상 목록을 지켜본다. 권한이 없으면 등록하지 않는다. */
+    private fun startWatchingMedia() {
+        if (mediaObserver != null || !hasPhotoPermission()) return
+        val obs = object : ContentObserver(pollHandler) {
+            override fun onChange(selfChange: Boolean) {
+                if (activityStarted) queueMediaRefresh() else mediaChangePending = true
+            }
+        }
+        val ok = runCatching {
+            contentResolver.registerContentObserver(repo.collectionUri(), true, obs)
+            contentResolver.registerContentObserver(repo.videoCollectionUri(), true, obs)
+        }.isSuccess
+        if (ok) mediaObserver = obs
+    }
+
+    /** 변화가 몰려 와도 [MEDIA_REFRESH_DELAY_MS] 뒤에 한 번만 읽는다. */
+    private fun queueMediaRefresh() {
+        if (mediaRefreshQueued) return
+        mediaRefreshQueued = true
+        pollHandler.postDelayed(mediaRefreshRunnable, MEDIA_REFRESH_DELAY_MS)
+    }
+
+    /** 예약한 자동 새로 고침을 취소한다(사용자가 직접 한 새로 고침이 있으면 그것으로 충분). */
+    private fun cancelPendingMediaRefresh() {
+        pollHandler.removeCallbacks(mediaRefreshRunnable)
+        mediaRefreshQueued = false
+        mediaChangePending = false
+    }
+
+    /**
+     * 폰에서 사진이 바뀌었다 — 화면을 망가뜨리지 않는 선에서 조용히 다시 읽는다.
+     * 고르는 중이거나 정리 결과를 보고 있으면 미뤄 두고, 그 화면이 끝날 때 적용한다.
+     */
+    private fun onMediaChangedOutside() {
+        if (isFinishing || isDestroyed) return
+        if (!activityStarted) {
+            mediaChangePending = true
+            return
+        }
+        if (busy || refreshInFlight) {
+            mediaChangePending = true
+            return
+        }
+        if (adapter?.selected?.isNotEmpty() == true || albumSelMode) {
+            mediaChangePending = true
+            return
+        }
+        if (currentTab == TAB_CLEAN && cleanScreen != null) {
+            mediaChangePending = true
+            return
+        }
+        mediaChangePending = false
+        refreshPhotos(silent = true)
+    }
+
+    /** 미뤄 둔 자동 새로 고침이 있으면 지금 한다. */
+    private fun flushPendingMediaRefresh() {
+        if (mediaChangePending && activityStarted) queueMediaRefresh()
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -369,8 +468,18 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         pollHandler.removeCallbacks(pollRunnable)
+        stopWatchingMedia()
         gridDrag?.cancel()
         thumbs.shutdown()
+    }
+
+    /** 폰 사진 목록 감시를 끝낸다(권한이 늦게 허용되면 다시 등록한다). */
+    private fun stopWatchingMedia() {
+        val obs = mediaObserver ?: return
+        mediaObserver = null
+        pollHandler.removeCallbacks(mediaRefreshRunnable)
+        mediaRefreshQueued = false
+        runCatching { contentResolver.unregisterContentObserver(obs) }
     }
 
     private fun requiredPermissions(): Array<String> {
@@ -391,7 +500,10 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_PERM) {
-            if (hasPhotoPermission()) refreshPhotos() else showPermissionCard()
+            if (hasPhotoPermission()) {
+                refreshPhotos()
+                startWatchingMedia()
+            } else showPermissionCard()
         }
     }
 
@@ -406,32 +518,44 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshPhotos(extra: String? = null, silent: Boolean = false) {
         if (!silent) status("사진 목록을 읽는 중…")
+        // 직접 새로 고치면 미뤄 둔 자동 새로 고침은 필요 없다.
+        cancelPendingMediaRefresh()
+        refreshInFlight = true
         Thread {
-            val images = repo.loadAll()
-            val vids = if (repo.hasVideoAccess()) {
-                runCatching { repo.loadVideos() }.getOrDefault(emptyList())
-            } else emptyList()
-            // v2.2.2 — 폰 공용 휴지통(삼성 갤러리와 같은 곳)의 목록도 함께 읽는다.
-            val trash = if (SystemTrash.canUse()) {
-                runCatching { repo.loadTrashed() }.getOrDefault(emptyList())
-            } else emptyList()
-            val access = repo.accessState()
-            runOnUiThread {
-                photos = images
-                videos = vids
-                trashed = trash
-                rebuildScreen()
-                val base = if (images.isEmpty() && vids.isEmpty()) "사진이 없습니다. 사진 권한을 확인해 주세요."
-                else buildString {
-                    append("사진 ${images.size}장")
-                    if (vids.isNotEmpty()) append(" · 동영상 ${vids.size}개")
-                    append(" · ")
-                    append(TextUtil.formatBytes((images + vids).sumOf { it.size }))
+            try {
+                val images = repo.loadAll()
+                val vids = if (repo.hasVideoAccess()) {
+                    runCatching { repo.loadVideos() }.getOrDefault(emptyList())
+                } else emptyList()
+                // v2.2.2 — 폰 공용 휴지통(삼성 갤러리와 같은 곳)의 목록도 함께 읽는다.
+                val trash = if (SystemTrash.canUse()) {
+                    runCatching { repo.loadTrashed() }.getOrDefault(emptyList())
+                } else emptyList()
+                val access = repo.accessState()
+                runOnUiThread {
+                    refreshInFlight = false
+                    photos = images
+                    videos = vids
+                    trashed = trash
+                    rebuildScreen()
+                    val base = if (images.isEmpty() && vids.isEmpty()) "사진이 없습니다. 사진 권한을 확인해 주세요."
+                    else buildString {
+                        append("사진 ${images.size}장")
+                        if (vids.isNotEmpty()) append(" · 동영상 ${vids.size}개")
+                        append(" · ")
+                        append(TextUtil.formatBytes((images + vids).sumOf { it.size }))
+                    }
+                    val notice = if (access == PhotoAccess.PARTIAL_SELECTED)
+                        UploadProgress.partialAccessNote()
+                    else null
+                    if (!silent) status(listOfNotNull(base, notice, extra).joinToString("\n"))
                 }
-                val notice = if (access == PhotoAccess.PARTIAL_SELECTED)
-                    UploadProgress.partialAccessNote()
-                else null
-                if (!silent) status(listOfNotNull(base, notice, extra).joinToString("\n"))
+            } catch (e: Exception) {
+                // 읽다가 막혀도 '읽는 중' 상태에 갇히지 않는다(자동 새로 고침이 멈추지 않게).
+                runOnUiThread {
+                    refreshInFlight = false
+                    if (!silent) status("사진 목록을 읽지 못했습니다 — 사진 권한을 확인해 주세요")
+                }
             }
         }.start()
     }
@@ -803,9 +927,9 @@ class MainActivity : ComponentActivity() {
         applyFilter()
         val ad = adapter
         if (ad != null && currentTab == TAB_PHOTOS && albumDetail == null && cleanScreen == null && !trashScreen) {
-            screenPhotos = filtered
             ad.updateLayout(columns, cellPx())
             ad.rows = screenRows(filtered)
+            screenPhotos = ad.flatPhotos
             countChip?.text = "${filtered.size}개"
             headerSubtitle.text = photoHeaderLine()
         } else {
@@ -838,7 +962,9 @@ class MainActivity : ComponentActivity() {
         ad.columns = columns
         ad.hero = hero
         ad.rows = screenRows(list, groups, hero)
-        screenPhotos = list
+        // v2.2.6 — 뷰어에는 '화면에 실제로 깔린 순서'(왼쪽→오른쪽, 위→아래)를 넘긴다.
+        // 날짜 묶음·이름순·크기순 화면에서 목록 배열(list)과 보이는 순서가 다를 수 있다.
+        screenPhotos = ad.flatPhotos
         attachGrid(grid, ad)
         grid.columns = columns
         grid.onColumnsChange = { proposed -> setColumns(proposed) }
@@ -879,7 +1005,9 @@ class MainActivity : ComponentActivity() {
         // v2.2.3 — 뷰어를 닫았을 때 보던 자리로 돌아오도록 지금 자리를 기억한다.
         rememberGridScroll()
         lastOpenedPhotoId = p.id
-        PhotoActivity.start(this, p.id, screenPhotos.map { it.id }, REQ_PHOTO)
+        // v2.2.6 — 그리드에 보이는 순서 그대로 넘긴다(뷰어가 사진을 다시 정렬하지 않는다).
+        val order = adapter?.flatPhotos ?: screenPhotos
+        PhotoActivity.start(this, p.id, order.map { it.id }, REQ_PHOTO)
     }
 
     private fun selectPhoto(p: PhotoInfo) {
@@ -1600,6 +1728,7 @@ class MainActivity : ComponentActivity() {
         selectionBar.visibility = View.GONE
         rebuildScreen()
         status("앨범 선택을 마쳤습니다")
+        flushPendingMediaRefresh()
     }
 
     private fun toggleAlbumSelection(a: Album) {
@@ -2349,7 +2478,7 @@ class MainActivity : ComponentActivity() {
             for (chunk in g.photos.chunked(columns)) rows.add(GalleryListAdapter.Row.PhotoRow(chunk))
         }
         ad.rows = rows
-        screenPhotos = groups.flatMap { it.photos }
+        screenPhotos = ad.flatPhotos
         currentGridKey = null
         attachGrid(grid, ad)
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -3523,6 +3652,7 @@ class MainActivity : ComponentActivity() {
         gridDrag?.let { if (it.dragging) it.cancel() }
         selectionBar.visibility = View.GONE
         if (!albumSelMode) selTopRow.visibility = View.GONE
+        flushPendingMediaRefresh()
     }
 
     /** 선택 중이면 선택만 해제한다(뒤로가기 1단계). */

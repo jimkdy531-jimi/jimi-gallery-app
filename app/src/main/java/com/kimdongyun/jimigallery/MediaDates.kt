@@ -157,7 +157,20 @@ class MediaDates(private val ctx: Context) {
             last = awaited(u, anchorMs)
             if (last.kept) return last
         }
+        // v2.2.6 — 지켜졌다고 본 뒤에도 기기의 스캔이 늦게 돌아 값을 바꿀 수 있다.
+        // 쓰기 직후의 0.5초 판정만 믿지 않고 잠깐 더 지켜본 뒤, 어긋났으면 다시 새긴다.
+        if (last.kept && drifted(u, anchorMs)) {
+            if (path != null) SavedFileDates.setModified(path, anchorMs)
+            nudge(u, anchorMs)
+            last = awaited(u, anchorMs)
+        }
         return last
+    }
+
+    /** 지켜졌다고 본 날짜가 잠깐 뒤에 바뀌었는가(늦게 도는 기기 스캔 대비). */
+    private fun drifted(u: Uri, anchorMs: Long): Boolean {
+        sleep(SETTLE_MS)
+        return !EditDate.keeps(anchorMs, knownDate(u))
     }
 
     /** 이 사진의 지금 파일 경로. 알 수 없으면 null. */
@@ -200,6 +213,17 @@ class MediaDates(private val ctx: Context) {
             Environment.getExternalStorageDirectory().absolutePath, volume, rel, display
         ) ?: return null
         return if (File(path).exists()) path else null
+    }
+
+    /** 사진 줄의 `DATE_ADDED`(초). 이 사진이 언제 목록에 들어왔는지 — id 재사용을 가리는 표다. */
+    fun dateAddedSec(u: Uri): Long {
+        return try {
+            ctx.contentResolver.query(u, arrayOf(MediaStore.MediaColumns.DATE_ADDED), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+                ?: 0L
+        } catch (e: Exception) {
+            0L
+        }
     }
 
     /** 사진 목록(MediaStore)이 지금 이 사진을 어떤 날짜로 알고 있는가 — 촬영일, 없으면 수정일(ms). */
@@ -326,5 +350,10 @@ class MediaDates(private val ctx: Context) {
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
         }
+    }
+
+    companion object {
+        /** 지켜졌다고 본 뒤 값을 다시 확인하기까지 기다리는 시간(ms). */
+        private const val SETTLE_MS = 400L
     }
 }

@@ -5,6 +5,8 @@ import com.kimdongyun.jimigallery.core.AlbumGroup
 import com.kimdongyun.jimigallery.core.AlbumGroups
 import com.kimdongyun.jimigallery.core.AlbumOrder
 import com.kimdongyun.jimigallery.core.CategoryClassifier
+import com.kimdongyun.jimigallery.core.DateFix
+import com.kimdongyun.jimigallery.core.PhotoDateFixes
 import com.kimdongyun.jimigallery.core.PhotoOrder
 import com.kimdongyun.jimigallery.core.TrashEntry
 import com.kimdongyun.jimigallery.core.TrashLog
@@ -153,6 +155,30 @@ class AppPrefs(context: Context) {
 
     fun trashIds(): Set<Long> = trashEntries().mapTo(HashSet()) { it.id }
 
+    // ------------------------------------------------------------ v2.2.6 앱이 기억하는 사진 날짜
+    /**
+     * 편집해 저장한 사진의 원래 날짜(ms) — 기기(MediaStore)가 날짜를 다시 계산해도
+     * 이 앱의 목록은 원래 자리에 남게 한다. 표는 [com.kimdongyun.jimigallery.core.PhotoDateFixes] 참고.
+     */
+    fun dateFixes(): Map<Long, DateFix> = PhotoDateFixes.parse(sp.getString(KEY_DATE_FIXES, null))
+
+    /** 사진 한 장의 날짜를 기억한다. */
+    fun setDateFix(id: Long, anchorMs: Long, addedSec: Long = 0L) {
+        if (id <= 0 || anchorMs <= 0) return
+        val map = PhotoDateFixes.parse(sp.getString(KEY_DATE_FIXES, null))
+        if (!PhotoDateFixes.upsert(map, id, anchorMs, addedSec, System.currentTimeMillis())) return
+        sp.edit().putString(KEY_DATE_FIXES, PhotoDateFixes.serialize(map)).apply()
+    }
+
+    /** 목록을 다 읽은 뒤, 사라진 사진의 기억을 정리한다. */
+    fun pruneDateFixes(alive: Set<Long>) {
+        val raw = sp.getString(KEY_DATE_FIXES, null) ?: return
+        val map = PhotoDateFixes.parse(raw)
+        if (map.isEmpty()) return
+        if (!PhotoDateFixes.prune(map, alive, System.currentTimeMillis())) return
+        sp.edit().putString(KEY_DATE_FIXES, PhotoDateFixes.serialize(map)).apply()
+    }
+
     companion object {
         const val DEFAULT_SERVER = "https://3-36-0-31.sslip.io/gallery"
         private const val KEY_SERVER = "server_url"
@@ -170,5 +196,6 @@ class AppPrefs(context: Context) {
         private const val KEY_HIDDEN_ALBUMS = "hidden_albums"
         private const val KEY_ALIAS_PREFIX = "album_alias:"
         private const val KEY_TRASH = "trash_json"
+        private const val KEY_DATE_FIXES = "date_fixes"
     }
 }

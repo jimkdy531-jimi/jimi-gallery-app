@@ -58,6 +58,9 @@ class PhotoEditorActivity : ComponentActivity() {
         const val EXTRA_ID = "edit_photo_id"
         const val EXTRA_NEW_ID = "edit_new_id"
 
+        /** v2.2.6 — 이 사진의 날짜를 앱이 이미 기억하고 있는가(편집해 저장한 사진). */
+        const val EXTRA_TIME_FIXED = "edit_time_fixed"
+
         private const val REQ_OVERWRITE = 221
         private const val REQ_WRITE_PERMISSION = 222
         // v2.2.0 — 손짓 모드
@@ -70,7 +73,9 @@ class PhotoEditorActivity : ComponentActivity() {
                 putExtra(EXTRA_URI, p.uriString)
                 putExtra(EXTRA_NAME, p.name)
                 putExtra(EXTRA_REL, p.relPath)
-                putExtra(EXTRA_TAKEN, p.takenAt)
+                // v2.2.6 — 화면에 보이던 날짜(앱이 기억한 날짜 포함)가 기준이다.
+                putExtra(EXTRA_TAKEN, p.time)
+                putExtra(EXTRA_TIME_FIXED, p.hasFixedDate)
                 putExtra(EXTRA_ID, p.id)
             }
             activity.startActivityForResult(i, requestCode)
@@ -93,6 +98,9 @@ class PhotoEditorActivity : ComponentActivity() {
     private var relPath = ""
     private var takenAt = 0L
     private var photoId = -1L
+    /** v2.2.6 — 넘겨받은 날짜가 이미 앱이 기억한 값인가(기기 값을 다시 읽지 않는다). */
+    private var timeFixed = false
+    private lateinit var prefs: AppPrefs
 
     // v2.2.3 — 편집해서 저장해도 원본 날짜를 지킨다. 저장 전에 원본에서 읽어 둔다.
     /** 편집본에 남길 촬영일(ms). 0 이면 원본에 촬영일이 없다는 뜻. */
@@ -154,6 +162,8 @@ class PhotoEditorActivity : ComponentActivity() {
         relPath = intent.getStringExtra(EXTRA_REL) ?: ""
         takenAt = intent.getLongExtra(EXTRA_TAKEN, 0L)
         photoId = intent.getLongExtra(EXTRA_ID, -1L)
+        timeFixed = intent.getBooleanExtra(EXTRA_TIME_FIXED, false)
+        prefs = AppPrefs(this)
         window.setBackgroundDrawableResource(android.R.color.black)
         setContentView(buildUi())
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -509,9 +519,10 @@ class PhotoEditorActivity : ComponentActivity() {
         datesResolved = true
         val u = uri ?: return
         val origin = dates.read(u, displayName, relPath, takenAt)
-        shotAt = origin.shotMs
+        // v2.2.6 — 앱이 이미 기억한 날짜가 있으면 그 값을 그대로 쓴다(기기가 바꾸어 놓은 값을 다시 읽지 않는다).
+        shotAt = if (timeFixed && takenAt > 0) takenAt else origin.shotMs
         originalModifiedAt = origin.modifiedMs
-        anchorAt = origin.anchorMs
+        anchorAt = if (timeFixed && takenAt > 0) takenAt else origin.anchorMs
         filePath = origin.path
     }
 
@@ -781,7 +792,8 @@ class PhotoEditorActivity : ComponentActivity() {
             label.isEmpty() -> ""
             dateState == DateState.KEPT -> " · 원래 날짜($label) 그대로"
             dateState == DateState.FILE_ONLY -> " · 원래 날짜($label)로 파일에 새겼습니다"
-            else -> " · 날짜($label)는 폰 갤러리에 반영되지 않았습니다"
+            // v2.2.6 — 앱은 기억한 날짜로 계속 보여 준다. 폰 갤러리만 아직 못 따라온 경우.
+            else -> " · 앱에서는 원래 날짜($label) 그대로 · 폰 갤러리에는 아직 반영 전"
         }
     }
 
@@ -901,6 +913,7 @@ class PhotoEditorActivity : ComponentActivity() {
         val copyPath = dates.pathOf(target)
         noteStamp(dates.stamp(target, anchorAt, copyPath, writeExif = false))
         val id = try { ContentUris.parseId(target) } catch (e: Exception) { -1L }
+        rememberOriginalDate(target, id)
         val size = contentResolver.query(
             target, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null
         )?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } ?: 0L
@@ -932,6 +945,7 @@ class PhotoEditorActivity : ComponentActivity() {
         // v2.2.4 — 사진을 다시 쓰면 EXIF 촬영일이 사라지고 파일 시각이 '지금'이 된다.
         // 원본에서 읽어 둔 날짜를 파일(EXIF·수정 시각)에 새기고, 목록(MediaStore)이 그것을 읽었는지 확인한다.
         applyOriginalDates(u)
+        rememberOriginalDate(u, photoId)
         val size = contentResolver.query(
             u, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null
         )?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } ?: 0L
@@ -952,6 +966,16 @@ class PhotoEditorActivity : ComponentActivity() {
         val stamp = dates.stamp(u, anchorAt, filePath)
         noteStamp(stamp)
         return stamp.kept
+    }
+
+    /**
+     * v2.2.6 — 기기가 사진 목록의 날짜를 다시 계산해 '오늘'로 올려 버려도 이 앱은 원래 날짜로
+     * 보여 주도록 적어 둔다. 다른 앱(삼성 갤러리·구글 포토)은 EXIF·파일 시각을 본다.
+     */
+    private fun rememberOriginalDate(u: Uri, id: Long) {
+        if (id <= 0 || anchorAt <= 0) return
+        val added = dates.dateAddedSec(u)
+        prefs.setDateFix(id, anchorAt, added)
     }
 
     /** 저장 뒤 확인 결과를 안내 문구 상태로 적어 둔다. */

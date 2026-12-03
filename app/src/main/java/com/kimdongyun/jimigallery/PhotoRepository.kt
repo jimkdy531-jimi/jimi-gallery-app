@@ -9,7 +9,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import com.kimdongyun.jimigallery.core.DateFix
 import com.kimdongyun.jimigallery.core.MediaKind
+import com.kimdongyun.jimigallery.core.PhotoDateFixes
 import com.kimdongyun.jimigallery.core.PhotoInfo
 import com.kimdongyun.jimigallery.core.TrashPolicy
 
@@ -91,7 +93,12 @@ class PhotoRepository(private val ctx: Context) {
         } catch (e: Exception) {
             emptyList()
         }
-        return (images + videos).sortedByDescending { it.time }
+        val merged = (images + videos).sortedByDescending { it.time }
+        // v2.2.6 — 목록을 다 읽었으니, 사라진 사진의 '기억한 날짜'를 정리한다.
+        if (merged.isNotEmpty()) {
+            runCatching { AppPrefs(ctx).pruneDateFixes(merged.mapTo(HashSet()) { it.id }) }
+        }
+        return merged
     }
 
     /**
@@ -125,6 +132,10 @@ class PhotoRepository(private val ctx: Context) {
         return loadMedia().filter { it.id in wanted }
     }
 
+    /** 앱이 기억한 사진 날짜(v2.2.6) — 편집해 저장했는데 기기가 날짜를 바꾼 사진. */
+    private fun dateFixes(): Map<Long, DateFix> =
+        runCatching { AppPrefs(ctx).dateFixes() }.getOrDefault(emptyMap())
+
     private fun queryImages(
         selection: String?,
         selectionArgs: Array<String>?,
@@ -136,6 +147,7 @@ class PhotoRepository(private val ctx: Context) {
             MediaStore.Images.Media.MIME_TYPE,
             MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.Images.Media.DATE_MODIFIED,
+            MediaStore.Images.Media.DATE_ADDED,
             MediaStore.Images.Media.SIZE,
             MediaStore.Images.Media.WIDTH,
             MediaStore.Images.Media.HEIGHT,
@@ -157,6 +169,7 @@ class PhotoRepository(private val ctx: Context) {
                 val iMime = c.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
                 val iTaken = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
                 val iMod = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
+                val iAdded = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
                 val iSize = c.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
                 val iW = c.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
                 val iH = c.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
@@ -190,7 +203,8 @@ class PhotoRepository(private val ctx: Context) {
                             relPath = path,
                             kind = MediaKind.IMAGE,
                             trashed = trash == TrashQuery.ONLY,
-                            expiresAt = expires
+                            expiresAt = expires,
+                            dateAddedSec = c.getLong(iAdded)
                         )
                     )
                 }
@@ -200,7 +214,7 @@ class PhotoRepository(private val ctx: Context) {
         } catch (e: Exception) {
             return emptyList()
         }
-        return out
+        return PhotoDateFixes.apply(out, dateFixes())
     }
 
     /** 동영상만 읽는다(사진은 [loadAll]). */
@@ -213,6 +227,7 @@ class PhotoRepository(private val ctx: Context) {
             MediaStore.Video.Media.MIME_TYPE,
             MediaStore.Video.Media.DATE_TAKEN,
             MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.DATE_ADDED,
             MediaStore.Video.Media.SIZE,
             MediaStore.Video.Media.WIDTH,
             MediaStore.Video.Media.HEIGHT,
@@ -235,6 +250,7 @@ class PhotoRepository(private val ctx: Context) {
             val iMime = c.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
             val iTaken = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_TAKEN)
             val iMod = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_MODIFIED)
+            val iAdded = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
             val iSize = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
             val iW = c.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
             val iH = c.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
@@ -267,12 +283,13 @@ class PhotoRepository(private val ctx: Context) {
                         kind = MediaKind.VIDEO,
                         durationMs = c.getLong(iDur),
                         trashed = trash == TrashQuery.ONLY,
-                        expiresAt = expires
+                        expiresAt = expires,
+                        dateAddedSec = c.getLong(iAdded)
                     )
                 )
             }
         }
-        return out
+        return PhotoDateFixes.apply(out, dateFixes())
     }
 
     /**
